@@ -301,14 +301,20 @@ def run_one(r, s, b, sim, sdir, timeout, cov):
                "PLUSARGS=" + " ".join(plus)]
         cwd = ROOT
     t0 = time.time()
+    timeout_stderr = ""
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
         rc, log = p.returncode, p.stdout + p.stderr
     except subprocess.TimeoutExpired as e:
         out = e.stdout or b""
         rc, log = 124, (out.decode(errors="replace") if isinstance(out, bytes) else out) + "\nTIMEOUT\n"
+        err = e.stderr or b""
+        timeout_stderr = err.decode(errors="replace") if isinstance(err, bytes) else err
     with open(logf, "w") as f:
         f.write(log)
+        if timeout_stderr:
+            f.write("\n--- simulator stderr before timeout ---\n" + timeout_stderr)
+    # Timeout stderr is diagnostic only: keep existing verdict and metrics inputs.
     status, checks, detail = classify(rc, log, s["pass_markers"])
     fc = covlib.FuncCov()
     nf = fc.add_log(log)
