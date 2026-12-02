@@ -61,11 +61,43 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: regress_out_*
-      - name: Merge coverage and latency of every level
+      - name: Merge coverage and latency of available levels
+        id: merge
+        env:
+          REGRESSION_RESULT: ${{ needs.regress.result }}
         run: |
-          python3 regress/covmerge.py $(ls -d regress_out_* ) -o regress_cumulative
-          cat regress_cumulative/summary.md >> "$GITHUB_STEP_SUMMARY"
+          inputs=()
+          mkdir -p regress_cumulative
+          incomplete=()
+          if [[ "${REGRESSION_RESULT:-}" != success ]]; then
+            incomplete+=("Regression jobs did not all succeed.")
+          fi
+          for level in soc subsystem vip; do
+            dir="regress_out_$level"
+            if [[ -d "$dir/suites" ]]; then inputs+=("$dir"); fi
+            if [[ ! -d "$dir/suites" || ! -s "$dir/summary.csv" || ! -s "$dir/junit.xml" ]]; then
+              incomplete+=("Missing final results for $level.")
+            fi
+          done
+          if (( ${#incomplete[@]} )); then
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## Partial regression results"
+              printf -- '- %s\n' "${incomplete[@]}"
+              echo
+              echo "Coverage below does not represent the full run."
+              echo
+            } | tee regress_cumulative/completeness.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          fi
+          if (( ${#inputs[@]} )); then
+            python3 regress/covmerge.py "${inputs[@]}" -o regress_cumulative
+            cat regress_cumulative/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          (( ${#incomplete[@]} == 0 ))
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: regress_cumulative
+          name: ${{ steps.merge.outcome == 'success' && steps.merge.outputs.complete == 'true' && 'regress_cumulative' || 'regress_cumulative_partial' }}
           path: regress_cumulative/
