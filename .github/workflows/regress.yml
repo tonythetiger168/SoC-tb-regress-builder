@@ -81,7 +81,7 @@ jobs:
   regress_msim:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.sim != 'verilator')
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -102,7 +102,7 @@ jobs:
           PROFILE="${{ github.event.inputs.profile }}"
           if [ "${{ github.event_name }}" = "schedule" ]; then PROFILE=nightly; fi
           python3 regress/regress.py --sim msim --level ${{ matrix.level }} --profile "${PROFILE:-default}" \
-            --jobs "$(nproc)" --timeout 3600 --out regress_msim_${{ matrix.level }}
+            --jobs "$(nproc)" --timeout-scale 3 --out regress_msim_${{ matrix.level }}
       - name: Summary
         if: always()
         run: |

@@ -407,6 +407,9 @@ def main():
     ap.add_argument("--build-dir", default=os.path.join(ROOT, "build", "suites"))
     ap.add_argument("--uvm-home", default=os.environ.get("UVM_HOME", os.path.join(ROOT, "uvm-core", "src")))
     ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--timeout-scale", type=float, default=float(os.environ.get("TIMEOUT_SCALE", "1")),
+                    help="multiply every run timeout, suite ones included (msim interprets: about "
+                         "1-5x Verilator's run time on the big benches)")
     a = ap.parse_args()
     cov = not a.no_cov and a.sim == "verilator"
 
@@ -489,7 +492,7 @@ def main():
                                                    lat=covlib.Latency(), n_fcov=0))
                 continue
             for r in runs:
-                futs.append(ex.submit(run_one, r, s, b, a.sim, sdir, s["timeout"] or a.timeout, cov))
+                futs.append(ex.submit(run_one, r, s, b, a.sim, sdir, int((s["timeout"] or a.timeout) * a.timeout_scale), cov))
         for fu in cf.as_completed(futs):
             res = fu.result()
             results[res["suite"]].append(res)
