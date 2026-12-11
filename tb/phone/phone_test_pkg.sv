@@ -35,6 +35,10 @@ package phone_test_pkg;
   import phone_soc_pkg::*;
   import phone_ral_pkg::*;
   import phone_env_pkg::*;
+  // soc_env_pkg and phone_soc_pkg both define these; a wildcard import of
+  // both makes a use ambiguous (IEEE 1800-2023 26.3), so name the phone ones
+  import phone_soc_pkg::SRAM_BASE;
+  import phone_soc_pkg::APB_BASE;
 
   // ==========================================================================
   // traffic profiles: the usual shape of each subsystem's DRAM traffic

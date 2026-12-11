@@ -42,7 +42,7 @@ package phone_ral_pkg;
     // multi-field registers (subsystem IPs)
     string access_ = "RW";
     bit    no_bash, no_reset;
-    function void add_field(string name, int unsigned lsb, int unsigned width, string access,
+    function void add_fld(string name, int unsigned lsb, int unsigned width, string access,
                             uvm_reg_data_t reset, bit volatile_, bit has_reset = 1);
       uvm_reg_field fl = uvm_reg_field::type_id::create(name);
       fl.configure(this, width, lsb, access, volatile_, reset, has_reset, 0, 0);
@@ -91,7 +91,7 @@ package phone_ral_pkg;
     virtual function void build();
     endfunction
 
-    // multi-field register: add_reg, then r.add_field(...) per field, then finish()
+    // multi-field register: add_reg, then r.add_fld(...) per field, then finish()
     phone_reg pend[$];
     uvm_reg_addr_t pend_off[$];
     function phone_reg add_reg(string name, uvm_reg_addr_t off, string access);

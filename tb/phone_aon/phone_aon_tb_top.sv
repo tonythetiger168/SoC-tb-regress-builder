@@ -217,9 +217,9 @@ module phone_aon_tb_top;
       @(posedge clk);
     end
     if (w_out[0] + w_out[1] + w_out[2] + r_out[0] + r_out[1] + r_out[2] != 0)
-      `uvm_error("AON_TB", $sformatf("bursts still outstanding after the drain: w %0d %0d %0d r %0d %0d %0d",
+      `uvm_error("AON_TB", $sformatf({"bursts still outstanding after the drain: w %0d %0d %0d r %0d %0d %0d",
+                 "; ws=%0d wg=%0d rs=%0d rg=%0d w_left=%0d,%0d,%0d s_bpend=%0b s_rleft=%0d o_bvalid=%0b o_rvalid=%0b"},
                  w_out[0], w_out[1], w_out[2], r_out[0], r_out[1], r_out[2],
-                 "; ws=%0d wg=%0d rs=%0d rg=%0d w_left=%0d,%0d,%0d s_bpend=%0b s_rleft=%0d o_bvalid=%0b o_rvalid=%0b",
                  dut.ws, dut.wg, dut.rs, dut.rg, w_left[0], w_left[1], w_left[2], s_bpend, s_rleft, o_bvalid, o_rvalid))
     stop = 0;
   endtask

@@ -1,6 +1,9 @@
 name: regression
 # One job per suite level (SoC, subsystem, VIP) in parallel, then a merge job
 # that adds their coverage and latency up into one cumulative report.
+# The nightly run (and a manual run with sim=msim or both) also runs every
+# suite on minisim (msim -xprop, 4-state) in the regress_msim jobs, with its
+# own cumulative report; Verilator stays the per-push simulator.
 on:
   push:
   pull_request:
@@ -11,8 +14,12 @@ on:
       profile:
         description: test-list profile (default | nightly)
         default: default
+      sim:
+        description: simulators (verilator | msim | both)
+        default: verilator
 jobs:
   regress:
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.sim != 'msim'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
@@ -53,7 +60,7 @@ jobs:
 
   cumulative:
     needs: regress
-    if: always()
+    if: always() && needs.regress.result != 'skipped'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -69,3 +76,60 @@ jobs:
         with:
           name: regress_cumulative
           path: regress_cumulative/
+
+  # minisim: nightly, or a manual run with sim=msim / both
+  regress_msim:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.sim != 'verilator')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [soc, subsystem, vip]
+    env:
+      MSIM_VERSION: 0.1.0
+      MSIM_OPTS: -xprop
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install minisim
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+          bash scripts/install_msim.sh
+          echo "/opt/minisim/bin" >> "$GITHUB_PATH"
+      - name: Regression on msim (${{ matrix.level }} suites)
+        run: |
+          PROFILE="${{ github.event.inputs.profile }}"
+          if [ "${{ github.event_name }}" = "schedule" ]; then PROFILE=nightly; fi
+          python3 regress/regress.py --sim msim --level ${{ matrix.level }} --profile "${PROFILE:-default}" \
+            --jobs "$(nproc)" --timeout 3600 --out regress_msim_${{ matrix.level }}
+      - name: Summary
+        if: always()
+        run: |
+          echo "## msim (minisim $MSIM_VERSION, $MSIM_OPTS)" >> "$GITHUB_STEP_SUMMARY"
+          cat regress_msim_${{ matrix.level }}/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regress_msim_${{ matrix.level }}
+          path: regress_msim_${{ matrix.level }}/
+
+  cumulative_msim:
+    needs: regress_msim
+    if: always() && needs.regress_msim.result != 'skipped'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y -qq python3-yaml
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: regress_msim_*
+      - name: Merge functional coverage and latency of every level (msim)
+        run: |
+          python3 regress/covmerge.py $(ls -d regress_msim_* ) -o regress_msim_cumulative
+          cat regress_msim_cumulative/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regress_msim_cumulative
+          path: regress_msim_cumulative/
