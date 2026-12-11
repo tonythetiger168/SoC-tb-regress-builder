@@ -81,7 +81,7 @@ jobs:
   regress_msim:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.sim != 'verilator')
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
@@ -101,8 +101,11 @@ jobs:
         run: |
           PROFILE="${{ github.event.inputs.profile }}"
           if [ "${{ github.event_name }}" = "schedule" ]; then PROFILE=nightly; fi
+          # msim 0.1.0 does not free class objects, so the long cov runs grow to
+          # several GB each: two at a time on the soc level keeps the runner alive
+          JOBS=$(nproc); if [ "${{ matrix.level }}" = soc ]; then JOBS=2; fi
           python3 regress/regress.py --sim msim --level ${{ matrix.level }} --profile "${PROFILE:-default}" \
-            --jobs "$(nproc)" --timeout-scale 3 --out regress_msim_${{ matrix.level }}
+            --jobs "$JOBS" --timeout-scale 3 --out regress_msim_${{ matrix.level }}
       - name: Summary
         if: always()
         run: |
