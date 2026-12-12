@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Install minisim (msim and its tools) from a release of
 # github.com/tonythetiger168/minisim, and uvm-core like install_tools.sh.
-# Env: MSIM_VERSION (default 0.1.0), MSIM_PREFIX (default /opt/minisim)
+# Env: MSIM_VERSION (default 0.1.1), MSIM_PREFIX (default /opt/minisim)
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VER="${MSIM_VERSION:-0.1.0}"
+VER="${MSIM_VERSION:-0.1.1}"
 PREFIX="${MSIM_PREFIX:-/opt/minisim}"
 UVM_TAG="${UVM_CORE_TAG:-2020.3.1}"
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"

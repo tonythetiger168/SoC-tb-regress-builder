@@ -87,7 +87,7 @@ jobs:
       matrix:
         level: [soc, subsystem, vip]
     env:
-      MSIM_VERSION: 0.1.0
+      MSIM_VERSION: 0.1.1
       MSIM_OPTS: -xprop
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -101,8 +101,8 @@ jobs:
         run: |
           PROFILE="${{ github.event.inputs.profile }}"
           if [ "${{ github.event_name }}" = "schedule" ]; then PROFILE=nightly; fi
-          # msim 0.1.0 does not free class objects, so the long cov runs grow to
-          # several GB each: two at a time on the soc level keeps the runner alive
+          # msim 0.1.1 frees unreferenced class objects, but long UVM runs still grow
+          # (ended-process frames, fixed after 0.1.1): two at a time on the soc level
           JOBS=$(nproc); if [ "${{ matrix.level }}" = soc ]; then JOBS=2; fi
           python3 regress/regress.py --sim msim --level ${{ matrix.level }} --profile "${PROFILE:-default}" \
             --jobs "$JOBS" --timeout-scale 3 --out regress_msim_${{ matrix.level }}
