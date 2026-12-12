@@ -30,6 +30,11 @@ suites into a cumulative report:
   <out>/suites/<suite>/    logs/, cov/ per-run .dat, suite.json, coverage.dat,
                            fcov.json, latency.json, index.html
 
+--sim msim runs the same suites on minisim (msim, 4-state, with -xprop by
+default; MSIM names the binary, MSIM_OPTS replaces the extra options). msim
+compiles at each run; code coverage stays a Verilator-only metric for now,
+functional coverage (FCOV) and latency (LAT) are collected the same way.
+
 regress/covmerge.py merges several output directories (e.g. CI shards or
 yesterday's nightly) into one cumulative report.
 
@@ -203,11 +208,43 @@ def vlt_text(cov_include):
                                            ("*uvm-core/*", "*/verilator/include/*", "*vip/*", "*tb/*", "*tb_top*"))
 
 
+MSIM = os.environ.get("MSIM", "msim")
+# extra msim options; the nightly msim run uses -xprop (the default here)
+MSIM_OPTS = os.environ.get("MSIM_OPTS", "-xprop").split()
+
+
+def msim_cmd(s, uvm_home):
+    """msim command line for a suite, without the test, seed and plusargs."""
+    cmd = [MSIM, "-timescale", "1ns/1ps", "-top", s["top"], "-uvm-error-status"] + MSIM_OPTS
+    cmd += [f"+define+{d}" for d in s["defines"]] + [f"+incdir+{i}" for i in s["incdirs"]]
+    if s["uvm"]:
+        # -uvm_home wants the uvm-core checkout, not its src/ directory
+        home = os.path.dirname(uvm_home.rstrip("/")) if os.path.basename(uvm_home.rstrip("/")) == "src" else uvm_home
+        cmd += ["-uvm", "-uvm_home", home]
+    return cmd + ["-f", s["filelist"]]
+
+
 def build(s, sim, jobs, cov, build_root, uvm_home):
     key = build_key(s, sim, cov)
     bdir = os.path.join(build_root, sim, key)
     os.makedirs(bdir, exist_ok=True)
     t0 = time.time()
+    if sim == "msim":
+        # minisim compiles at every run (about 1 s for the SoC benches), so the
+        # build step only elaborates the bench to catch errors once per bench
+        cmd = msim_cmd(s, uvm_home)
+        with open(os.path.join(bdir, "build.cmd"), "w") as f:
+            f.write(" ".join(cmd + ["-elab"]) + "\n")
+        p = subprocess.run(cmd + ["-elab"], cwd=s["root"], capture_output=True, text=True)
+        with open(os.path.join(bdir, "build.log"), "w") as f:
+            f.write(p.stdout + p.stderr)
+        ok = p.returncode == 0 and "elaborated" in p.stdout + p.stderr
+        print(f"build {key:28s} {'ok' if ok else 'FAILED'} ({time.time() - t0:.0f}s)", flush=True)
+        if not ok:
+            errs = [l for l in (p.stdout + p.stderr).splitlines() if "error" in l.lower()]
+            print("\n".join(errs[:20]) or (p.stdout + p.stderr)[-3000:])
+            return None
+        return dict(key=key, dir=bdir, exe=None, cmd=cmd)
     if sim != "verilator":
         # commercial simulators: reuse the Makefile entries (legacy benches only)
         tb = next((k for k, v in LEGACY_TB.items() if v == (s["filelist"], s["top"])), None)
@@ -295,6 +332,9 @@ def run_one(r, s, b, sim, sdir, timeout, cov):
             cmd.append(f"+verilator+coverage+file+{datf}")
         cmd += plus
         cwd = s["root"]
+    elif sim == "msim":
+        cmd = b["cmd"] + [f"+UVM_TESTNAME={r['test']}", "-seed", str(r["seed"])] + plus
+        cwd = s["root"]
     else:
         tb = next(k for k, v in LEGACY_TB.items() if v == (s["filelist"], s["top"]))
         cmd = ["make", "-s", "run", f"TB={tb}", f"SIM={sim}", f"TEST={r['test']}", f"SEED={r['seed']}",
@@ -354,7 +394,8 @@ def main():
     ap.add_argument("--profile", default="default", help="test-list profile, e.g. nightly")
     ap.add_argument("--list", help="legacy: run one '<tb> <test> <seeds>' list (tb = soc | vip)")
     ap.add_argument("--list-suites", action="store_true")
-    ap.add_argument("--sim", default=os.environ.get("SIM", "verilator"))
+    ap.add_argument("--sim", default=os.environ.get("SIM", "verilator"),
+                    help="verilator (default) | msim | vcs | xrun | questa")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--seeds", type=int, default=0, help="override the seed count of every line")
     ap.add_argument("--filter", default="", help="only tests whose name matches this regex")
@@ -366,6 +407,9 @@ def main():
     ap.add_argument("--build-dir", default=os.path.join(ROOT, "build", "suites"))
     ap.add_argument("--uvm-home", default=os.environ.get("UVM_HOME", os.path.join(ROOT, "uvm-core", "src")))
     ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--timeout-scale", type=float, default=float(os.environ.get("TIMEOUT_SCALE", "1")),
+                    help="multiply every run timeout, suite ones included (msim interprets: about "
+                         "1-5x Verilator's run time on the big benches)")
     a = ap.parse_args()
     cov = not a.no_cov and a.sim == "verilator"
 
@@ -448,7 +492,7 @@ def main():
                                                    lat=covlib.Latency(), n_fcov=0))
                 continue
             for r in runs:
-                futs.append(ex.submit(run_one, r, s, b, a.sim, sdir, s["timeout"] or a.timeout, cov))
+                futs.append(ex.submit(run_one, r, s, b, a.sim, sdir, int((s["timeout"] or a.timeout) * a.timeout_scale), cov))
         for fu in cf.as_completed(futs):
             res = fu.result()
             results[res["suite"]].append(res)
