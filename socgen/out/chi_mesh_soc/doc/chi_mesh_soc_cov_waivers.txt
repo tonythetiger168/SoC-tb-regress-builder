@@ -8,12 +8,12 @@ toggle \S+ out_r\[4\]:1->0\S* \S*noc_router_open\.sv$ # local output: every NI e
 branch \.u_mesh(_d\S+)? if \S*rtl/noc/noc_mesh\.sv:117$ # no NI ever deasserts ej_ready
 line \.u_mesh(_d\S+)? \S+ \S*rtl/noc/noc_mesh\.sv:(47|48|49|50|51|52|53|54)$ # nb(): elaboration-time neighbour function (generate localparams), never called at run time
 branch \.u_mesh(_d\S+)? \S+ \S*rtl/noc/noc_mesh\.sv:(47|48|49|50|51|52|53|54)$ # nb(): elaboration-time neighbour function
-line noc_cfg_pkg \S+ \S*/noc_cfg_pkg\.sv:(63|64|65|66|67|68|69|70|71|72|73|74|75|76|77|78)$ # ep_name() names endpoints in messages only
-line \S+ case \S*rtl/noc/noc_ahb2axi[.]sv:121$ # FSM default arm: every state encoding in use is decoded
-line \S+ case \S*rtl/noc/noc_axi2ahb[.]sv:138$ # FSM default arm: every state encoding in use is decoded
-line \S+ case \S*rtl/noc/noc_axi2lite[.]sv:147$ # FSM default arm: every state encoding in use is decoded
-line \S+ case \S*rtl/noc/noc_apb2axi[.]sv:83$ # FSM default arm: every state encoding in use is decoded
-branch \S+ else \S*rtl/noc/noc_axi2ahb[.]sv:115$ # HREADY is high in the address phase: this master never pipelines (address phase only after the previous data phase completed), and an AHB slave inserts wait states only in a data phase
+line noc_cfg_pkg \S+ \S*/noc_cfg_pkg\.sv:(65|66|67|68|69|70|71|72|73|74|75|76|77|78|79|80)$ # ep_name() names endpoints in messages only
+line \S+ case \S*rtl/noc/noc_ahb2axi[.]sv:122$ # FSM default arm: every state encoding in use is decoded
+line \S+ case \S*rtl/noc/noc_axi2ahb[.]sv:139$ # FSM default arm: every state encoding in use is decoded
+line \S+ case \S*rtl/noc/noc_axi2lite[.]sv:148$ # FSM default arm: every state encoding in use is decoded
+line \S+ case \S*rtl/noc/noc_apb2axi[.]sv:84$ # FSM default arm: every state encoding in use is decoded
+branch \S+ else \S*rtl/noc/noc_axi2ahb[.]sv:116$ # HREADY is high in the address phase: this master never pipelines (address phase only after the previous data phase completed), and an AHB slave inserts wait states only in a data phase
 toggle \.u_mesh(_d\S+)? (rx_v|tx_v|tx_r|rx_r)\[0\]\[1\]\S* \S*rtl/noc/noc_mesh\.sv$ # router 0 [0, 0] south side is the mesh edge (tied off)
 toggle \.u_mesh(_d\S+)?\.g_r\[0\]\.u_rt (south_(rx|tx)_(valid|ready)|(in_v|in_r|ne|nempty|pop|ov|out_r)\[1\]|g_in\[1\]\.\w+|rr\[1\]|win\[1\])\S* \S*noc_router_open\.sv$ # router 0 [0, 0] south port is on the mesh edge: nothing enters or leaves there
 toggle \.u_mesh(_d\S+)? (rx_v|tx_v|tx_r|rx_r)\[0\]\[3\]\S* \S*rtl/noc/noc_mesh\.sv$ # router 0 [0, 0] west side is the mesh edge (tied off)
@@ -129,7 +129,7 @@ branch \.u_ni_mcu cond_then \S*rtl/noc/noc_ni_mst[.]sv:162$ # mcu is not ACE-Lit
 branch \.u_ni_mcu cond_then \S*rtl/noc/noc_ni_mst[.]sv:287$ # mcu is not ACE-Lite: nosnp tied 0
 toggle \.u_ni_mcu (s_a[rw](id|len)\[|s_[br]id\[|s_a[rw]burst\[1\]|s_a[rw]burst\[0\]:1->0|s_wlast:1->0|(rb\[\d+\]|rh|wh|whb\.b)\.(id|len)\[|(rb\[\d+\]|rh|wh|whb\.b)\.burst\[1\]|(rb\[\d+\]|rh|wh|whb\.b)\.burst\[0\]:1->0|(rb_i|wb_i|wc_n|rs_k)\[|wc_(data|strb)\[[1-7]\]|whb\.(nchunk|nrsp)\[[1-7]\]|(rb_cnt|wb_cnt|wb_pend|rs_cnt|w_infl)\[[1-9]\]|s_a[rw]ready:1->0|(r_slot_end|rh_last|wh_lastc):1->0)\S* \S*noc_ni_mst\.sv$ # mcu is an AHB-Lite port: single beats, ID 0, INCR, one transfer in flight
 toggle \.u_mcu_ahb m_a[rw]ready:1->0\S* \S*rtl/noc/noc_ahb2axi\.sv$ # mcu is an AHB-Lite port: single beats, ID 0, INCR, one transfer in flight
-branch \.u_mcu_ahb else \S*rtl/noc/noc_ahb2axi[.]sv:114$ # mcu is an AHB-Lite port: single beats, ID 0, INCR, one transfer in flight: the master NI always has a free read-burst slot, so ARREADY is high
+branch \.u_mcu_ahb else \S*rtl/noc/noc_ahb2axi[.]sv:115$ # mcu is an AHB-Lite port: single beats, ID 0, INCR, one transfer in flight: the master NI always has a free read-burst slot, so ARREADY is high
 toggle \.u_noc mcu_ax_(a[rw](id|len)\[|[br]id\[|a[rw]burst\[1\]|a[rw]burst\[0\]:1->0|wlast:1->0|a[rw]ready:1->0)\S* \S*chi_mesh_soc_noc\.sv$ # mcu is an AHB-Lite port: single beats, ID 0, INCR, one transfer in flight
 branch \.u_ni_mcu cond_else \S*rtl/noc/noc_ni_mst[.]sv:100$ # mcu is an AHB-Lite port: single beats, ID 0, INCR, one transfer in flight
 branch \.u_ni_mcu else \S*rtl/noc/noc_ni_mst[.]sv:224$ # mcu is an AHB-Lite port: single beats, ID 0, INCR, one transfer in flight
@@ -278,18 +278,18 @@ toggle \.u_\S+_shim \S+ \S*rtl/noc/noc_axi2acelite[.]sv(:\d+)?$ # bench model: t
 toggle \.u_hnf\d+ ej_ready\S* \S*noc_hnf\.sv$ # the home always ejects (ej_ready tied high)
 toggle \.u_hnf\d+ rq_cnt\[(4|5|6|7)\]\S* \S*noc_hnf\.sv$ # at most 11 requests in flight to a home (one per RN-F, MAXO = 8 chunks per AXI4 / ACE-Lite master, one per AXI4-Lite / AHB master)
 toggle \.u_hnf\d+ overflow\S* \S*noc_hnf\.sv$ # the request queue (64) holds every request the masters can have in flight (11)
-branch \.u_hnf\d+ if \S*rtl/noc/noc_hnf[.]sv:346$ # the request queue holds all 11
+branch \.u_hnf\d+ if \S*rtl/noc/noc_hnf[.]sv:347$ # the request queue holds all 11
 toggle \.u_hnf\d+ mem_pend\[\d+\]\[2\]\S* \S*noc_hnf\.sv$ # a slot has at most two memory chunks in flight (the halves of one line)
-line \.u_hnf\d+ case \S*rtl/noc/noc_hnf[.]sv:542$ # FSM default arm: every state is decoded
-line \.u_hnf\d+ case \S*rtl/noc/noc_hnf[.]sv:390$ # a home is sent requests, memory responses, CHI RSP and DAT only (requests are taken above, snoops go to RN-Fs)
-branch \.u_hnf\d+ else \S*rtl/noc/noc_hnf[.]sv:362$ # RN-Fs send a home CompAck, SnpResp and SnpRespFwded on RSP, nothing else
-branch \.u_hnf\d+ else \S*rtl/noc/noc_hnf[.]sv:364$ # a home snoops only RN-Fs its exact filter lists, and the entry stays until the snoop response (the set is busy in this slot)
-branch \.u_hnf\d+ else \S*rtl/noc/noc_hnf[.]sv:378$ # a home snoops only RN-Fs its exact filter lists, and the entry stays until the snoop response (the set is busy in this slot)
-branch \.u_hnf\d+ else \S*rtl/noc/noc_hnf[.]sv:375$ # an RN-F answers a snoop with data only for a dirty line (SnpRespData_PD / SnpRespDataFwded_PD)
-branch \.u_hnf\d+ cond_else \S*rtl/noc/noc_hnf[.]sv:211$ # DMT: the home never reads memory for itself (ReadShared / ReadUnique data goes from the slave to the requester; RN-I chunks and NoSnp requests are forwarded)
-branch \.u_hnf\d+ if \S*rtl/noc/noc_hnf[.]sv:355$ # DMT: the home never reads memory for itself (ReadShared / ReadUnique data goes from the slave to the requester; RN-I chunks and NoSnp requests are forwarded)
-line \.u_hnf\d+ elsif \S*rtl/noc/noc_hnf[.]sv:261$ # DMT and DCT: the home never sends ReadShared / ReadUnique data itself (memory data comes straight from the slave, a unique owner forwards its line, and only a unique owner can hold it dirty)
-branch \.u_hnf\d+ else \S*rtl/noc/noc_hnf[.]sv:536$ # DMT and DCT: the home never sends ReadShared / ReadUnique data itself (memory data comes straight from the slave, a unique owner forwards its line, and only a unique owner can hold it dirty)
+line \.u_hnf\d+ case \S*rtl/noc/noc_hnf[.]sv:543$ # FSM default arm: every state is decoded
+line \.u_hnf\d+ case \S*rtl/noc/noc_hnf[.]sv:391$ # a home is sent requests, memory responses, CHI RSP and DAT only (requests are taken above, snoops go to RN-Fs)
+branch \.u_hnf\d+ else \S*rtl/noc/noc_hnf[.]sv:363$ # RN-Fs send a home CompAck, SnpResp and SnpRespFwded on RSP, nothing else
+branch \.u_hnf\d+ else \S*rtl/noc/noc_hnf[.]sv:365$ # a home snoops only RN-Fs its exact filter lists, and the entry stays until the snoop response (the set is busy in this slot)
+branch \.u_hnf\d+ else \S*rtl/noc/noc_hnf[.]sv:379$ # a home snoops only RN-Fs its exact filter lists, and the entry stays until the snoop response (the set is busy in this slot)
+branch \.u_hnf\d+ else \S*rtl/noc/noc_hnf[.]sv:376$ # an RN-F answers a snoop with data only for a dirty line (SnpRespData_PD / SnpRespDataFwded_PD)
+branch \.u_hnf\d+ cond_else \S*rtl/noc/noc_hnf[.]sv:212$ # DMT: the home never reads memory for itself (ReadShared / ReadUnique data goes from the slave to the requester; RN-I chunks and NoSnp requests are forwarded)
+branch \.u_hnf\d+ if \S*rtl/noc/noc_hnf[.]sv:356$ # DMT: the home never reads memory for itself (ReadShared / ReadUnique data goes from the slave to the requester; RN-I chunks and NoSnp requests are forwarded)
+line \.u_hnf\d+ elsif \S*rtl/noc/noc_hnf[.]sv:262$ # DMT and DCT: the home never sends ReadShared / ReadUnique data itself (memory data comes straight from the slave, a unique owner forwards its line, and only a unique owner can hold it dirty)
+branch \.u_hnf\d+ else \S*rtl/noc/noc_hnf[.]sv:537$ # DMT and DCT: the home never sends ReadShared / ReadUnique data itself (memory data comes straight from the slave, a unique owner forwards its line, and only a unique owner can hold it dirty)
 toggle \.u_hnf\d+ (rep_n\[\d+\]\[1\]|gr_cresp\[\d+\]\[2\])\S* \S*noc_hnf\.sv$ # DMT and DCT: the home never sends ReadShared / ReadUnique data itself (memory data comes straight from the slave, a unique owner forwards its line, and only a unique owner can hold it dirty)
 toggle \.u_hnf\d+ (oq_cnt\[2\]|can_push:1->0)\S* \S*noc_hnf\.sv$ # NOT REACHED (analysis, not a proof): needs several masters' flit trains to meet at one router output within a few cycles while each master NI holds at most 4 bursts / 8 chunks in flight; the cov test's stress phases fill these buffers part way (the home's output queue fills only while its router input is full)
 toggle \.u_hnf\d+ ((L|LT|lost|nderr|is_\w+|wd_resp|wd_be|after_wb)\[[1-9]\d*\]|ln\[[1-9]\d*\]\[[01]\])\S* \S*noc_hnf\.sv$ # NOT REACHED in every slot (analysis, not a proof): home slot k >= 1 takes a request only while the lower slots are busy, so the rarer values (address bits only decode misses carry, NoSnp kinds and strobes, race outcomes such as a CleanUnique losing its line or a write-back after a SnpSharedFwd) do not all reach every upper slot; slot 0 takes each of them (the K slots are identical registers written by one loop, and every slot's state machine is covered)

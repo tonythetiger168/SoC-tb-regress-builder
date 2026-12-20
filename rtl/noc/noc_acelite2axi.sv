@@ -28,12 +28,13 @@
 // ============================================================================
 module noc_acelite2axi #(
   parameter int IDW = 4,
-  parameter int DW  = 32                  // data width of both ports
+  parameter int DW  = 32,                 // data width of both ports
+  parameter int AW  = 32                  // address width of both ports
 )(
   input  logic            clk, rst_n,
   // ---------------- ACE-Lite slave port (from the master) ----------------
   input  logic [IDW-1:0]  s_awid,
-  input  logic [31:0]     s_awaddr,
+  input  logic [AW-1:0]   s_awaddr,
   input  logic [7:0]      s_awlen,
   input  logic [2:0]      s_awsize,
   input  logic [1:0]      s_awburst,
@@ -53,7 +54,7 @@ module noc_acelite2axi #(
   output logic            s_bvalid,
   input  logic            s_bready,
   input  logic [IDW-1:0]  s_arid,
-  input  logic [31:0]     s_araddr,
+  input  logic [AW-1:0]   s_araddr,
   input  logic [7:0]      s_arlen,
   input  logic [2:0]      s_arsize,
   input  logic [1:0]      s_arburst,
@@ -71,7 +72,7 @@ module noc_acelite2axi #(
   input  logic            s_rready,
   // ---------------- AXI4 master port (to noc_ni_mst) ----------------
   output logic [IDW-1:0]  m_awid,
-  output logic [31:0]     m_awaddr,
+  output logic [AW-1:0]   m_awaddr,
   output logic [7:0]      m_awlen,
   output logic [2:0]      m_awsize,
   output logic [1:0]      m_awburst,
@@ -89,7 +90,7 @@ module noc_acelite2axi #(
   input  logic            m_bvalid,
   output logic            m_bready,
   output logic [IDW-1:0]  m_arid,
-  output logic [31:0]     m_araddr,
+  output logic [AW-1:0]   m_araddr,
   output logic [7:0]      m_arlen,
   output logic [2:0]      m_arsize,
   output logic [1:0]      m_arburst,
@@ -120,7 +121,7 @@ module noc_acelite2axi #(
   wire  ar_cmo = s_arsnoop == 4'b1000;    // CleanShared
 
   assign m_arid    = s_arid;
-  assign m_araddr  = ar_cmo ? {s_araddr[31:6], 6'd0} : s_araddr;
+  assign m_araddr  = ar_cmo ? {s_araddr[AW-1:6], 6'd0} : s_araddr;
   assign m_arlen   = ar_cmo ? 8'd0 : s_arlen;
   assign m_arsize  = ar_cmo ? SIZE : s_arsize;
   assign m_arburst = ar_cmo ? 2'b01 : s_arburst;

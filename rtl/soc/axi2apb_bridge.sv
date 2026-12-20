@@ -10,13 +10,14 @@
 //  * The PROT of the AXI request is forwarded on PPROT.
 // ============================================================================
 module axi2apb_bridge #(
-  parameter int IDW = 5
+  parameter int IDW = 5,
+  parameter int AW  = 32                  // AXI address width (APB keeps addr[31:0])
 )(
   input  logic           clk,
   input  logic           rst_n,
   // AXI4 slave
   input  logic [IDW-1:0] awid,
-  input  logic [31:0]    awaddr,
+  input  logic [AW-1:0]  awaddr,
   input  logic [7:0]     awlen,
   input  logic [2:0]     awsize,
   input  logic [1:0]     awburst,
@@ -33,7 +34,7 @@ module axi2apb_bridge #(
   output logic           bvalid,
   input  logic           bready,
   input  logic [IDW-1:0] arid,
-  input  logic [31:0]    araddr,
+  input  logic [AW-1:0]  araddr,
   input  logic [7:0]     arlen,
   input  logic [2:0]     arsize,
   input  logic [1:0]     arburst,
@@ -105,12 +106,12 @@ module axi2apb_bridge #(
       case (st)
         IDLE: begin
           if (take_wr) begin
-            is_wr <= 1'b1; id_q <= awid; addr_q <= awaddr; start_q <= awaddr;
+            is_wr <= 1'b1; id_q <= awid; addr_q <= awaddr[31:0]; start_q <= awaddr[31:0];
             len_q <= awlen; size_q <= awsize; burst_q <= awburst; prot_q <= awprot;
             beat_q <= 8'd0; err_q <= 1'b0; last_rd <= 1'b0;
             st <= WDATA;
           end else if (take_rd) begin
-            is_wr <= 1'b0; id_q <= arid; addr_q <= araddr; start_q <= araddr;
+            is_wr <= 1'b0; id_q <= arid; addr_q <= araddr[31:0]; start_q <= araddr[31:0];
             len_q <= arlen; size_q <= arsize; burst_q <= arburst; prot_q <= arprot;
             beat_q <= 8'd0; err_q <= 1'b0; last_rd <= 1'b1;
             st <= SETUP;

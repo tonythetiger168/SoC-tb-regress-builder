@@ -38,6 +38,7 @@ jobs:
           python3 socgen/socgen.py socgen/specs/chiplet_soc.yaml
           python3 socgen/socgen.py socgen/specs/chi_mesh_soc.yaml
           python3 socgen/socgen.py socgen/specs/chi_mesh_soc.yaml --no-direct
+          python3 socgen/socgen.py socgen/specs/chi_mesh_wide_soc.yaml
           python3 socgen/socgen.py socgen/specs/chi_chiplet_soc.yaml
           python3 socgen/socgen.py socgen/specs/phone_soc.yaml --noc-model mesh
           python3 socgen/socgen.py socgen/specs/manycore_4x4.yaml
@@ -55,7 +56,7 @@ jobs:
           bash scripts/install_tools.sh
           echo "/opt/verilator/bin" >> "$GITHUB_PATH"
       - name: mini_soc regression (behavioural NoC; generated mesh RTL with every AMBA protocol; two-die UCIe chiplet; CHI coherence; tiled many-core)
-        run: python3 regress/regress.py --suite mini_soc --suite mini_mesh_soc --suite chiplet_soc --suite chi_mesh_soc --suite chi_chiplet_soc --suite manycore_4x4 --jobs "$(nproc)"
+        run: python3 regress/regress.py --suite mini_soc --suite mini_mesh_soc --suite chiplet_soc --suite chi_mesh_soc --suite chi_mesh_wide_soc --suite chi_chiplet_soc --suite manycore_4x4 --jobs "$(nproc)"
       - name: VIP self-tests
         run: python3 regress/regress.py --list regress/vip_testlist.txt --jobs "$(nproc)" --out regress_out/vip
       - name: Summary

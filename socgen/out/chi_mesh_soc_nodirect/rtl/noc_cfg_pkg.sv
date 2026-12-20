@@ -18,6 +18,8 @@ package noc_cfg_pkg;
   localparam int MESH_Y = 2;
   localparam int XB = 2, YB = 2;          // mesh coordinate bits (orca_pkg NOC_X_BITS / NOC_Y_BITS)
   localparam int PAYLOAD_W = 512;         // orca_pkg NOC_DATA_WIDTH
+  localparam int ADDR_W = 32;            // physical address bits (bus.addr_width)
+  typedef logic [ADDR_W-1:0] addr_t;
 
   typedef enum logic [1:0] { FT_HEAD = 2'd0, FT_BODY = 2'd1, FT_TAIL = 2'd2, FT_SINGLE = 2'd3 } ftype_e;
 
@@ -91,26 +93,26 @@ package noc_cfg_pkg;
 
   // ---------------- address map: chi_mesh_soc_nodirect_pkg::cmesh_nd_decode ----------------
   // the slave port that owns address a
-  function automatic logic [EPB-1:0] decode_tgt(logic [31:0] a);
+  function automatic logic [EPB-1:0] decode_tgt(addr_t a);
     int s = chi_mesh_soc_nodirect_pkg::cmesh_nd_decode(a);
     return (s >= NS) ? EP_NONE : EPB'(NM + s);
   endfunction
 
   // coherent (cacheable) memory: the HN-F serves it
-  function automatic logic cacheable(logic [31:0] a);
+  function automatic logic cacheable(addr_t a);
     int s = chi_mesh_soc_nodirect_pkg::cmesh_nd_decode(a);
     return NHN != 0 && s < NS && S_COH[s];
   endfunction
 
   // the home of address a: granule-interleaved over the NHN homes, xor-folded
-  function automatic logic [EPB-1:0] hn_ep(logic [31:0] a);
+  function automatic logic [EPB-1:0] hn_ep(addr_t a);
     logic [31:0] k;
     k = (HN_K == 0) ? 32'd0 : (((a >> HN_G) ^ (a >> (HN_G + HN_K))) & ((32'd1 << HN_K) - 1));
     return EPB'(HN_EP + int'(k));
   endfunction
 
   // where a master NI sends a chunk: the slave port, or the home for coherent memory
-  function automatic logic [EPB-1:0] decode(logic [31:0] a);
+  function automatic logic [EPB-1:0] decode(addr_t a);
     return cacheable(a) ? hn_ep(a) : decode_tgt(a);
   endfunction
 
@@ -127,7 +129,7 @@ package noc_cfg_pkg;
     logic [EPB-1:0]    dst_ep;
     logic [EPB-1:0]    src_ep;
     logic [TAGW-1:0]   tag;
-    logic [31:0]       addr;              // first word address (requests)
+    addr_t             addr;              // first word address (requests)
     logic [2:0]        nm1;               // words - 1
     logic [2:0]        size;              // AxSIZE of each word access (<= 2)
     logic              fixed;             // FIXED burst (else INCR)
@@ -156,7 +158,7 @@ package noc_cfg_pkg;
   typedef struct packed {
     logic [TAGW-1:0] txnid;
     logic [5:0]      opcode;
-    logic [31:0]     addr;
+    addr_t           addr;
     logic [2:0]      size;
     logic [2:0]      nm1;
   } chi_req_t;
@@ -164,7 +166,7 @@ package noc_cfg_pkg;
     logic [EPB-1:0]  nid;                 // SrcID (the home)
     logic [TAGW-1:0] txnid;
     logic [4:0]      opcode;
-    logic [31:0]     addr;
+    addr_t           addr;
     logic [EPB-1:0]  fwdnid;              // DCT: the requester to forward to
     logic [TAGW-1:0] fwdtxnid;
   } chi_snp_t;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // ============================================================================
-// axi4_if -- AXI4 interface (32-bit address, 32-bit data, 8-bit ID container)
+// axi4_if -- AXI4 interface (`AXI4_AW-bit address, default 32; 32-bit data; 8-bit ID container)
 // ----------------------------------------------------------------------------
 // The ID fields are 8 bits wide; a narrower DUT port uses the low bits and the
 // testbench ties the rest to 0. Clocking blocks:
@@ -9,10 +9,13 @@
 // ============================================================================
 `ifndef AXI4_IF_SV
 `define AXI4_IF_SV
+`ifndef AXI4_AW
+`define AXI4_AW 32      // address width: +define+AXI4_AW=<n> (socgen sets it from bus.addr_width)
+`endif
 interface axi4_if (input logic aclk, input logic aresetn);
   // write address
   logic [7:0]  awid;
-  logic [31:0] awaddr;
+  logic [`AXI4_AW-1:0] awaddr;
   logic [7:0]  awlen;
   logic [2:0]  awsize;
   logic [1:0]  awburst;
@@ -34,7 +37,7 @@ interface axi4_if (input logic aclk, input logic aresetn);
   logic        bready;
   // read address
   logic [7:0]  arid;
-  logic [31:0] araddr;
+  logic [`AXI4_AW-1:0] araddr;
   logic [7:0]  arlen;
   logic [2:0]  arsize;
   logic [1:0]  arburst;

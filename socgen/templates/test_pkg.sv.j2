@@ -43,7 +43,7 @@ package {{ m.name }}_test_pkg;
       window_t x = w[k];
       axi4_item t = axi4_item::type_id::create("t");
       int unsigned beats, room;
-      logic [31:0] a;
+      logic {{ A }} a;
       t.write = ($urandom_range(99, 0) >= x.read_pct);
       t.id = $urandom_range((1 << ID_WIDTH) - 1, 0);
       t.size = 3'd2; t.burst = AXI4_INCR;
@@ -149,16 +149,16 @@ package {{ m.name }}_test_pkg;
     endtask
 
     // single-beat accesses; the scoreboard checks the responses and data
-    task wr(int mi, logic [31:0] a, bit [31:0] d);
+    task wr(int mi, logic {{ A }} a, bit [31:0] d);
       axi4_resp_e r;
       axi4_api::write32(env.m_agent[mi].sqr, a, d, r);
     endtask
-    task rd(int mi, logic [31:0] a);
+    task rd(int mi, logic {{ A }} a);
       axi4_resp_e r;
       bit [31:0] d;
       axi4_api::read32(env.m_agent[mi].sqr, a, d, r);
     endtask
-    task wr_rd(int mi, logic [31:0] a);
+    task wr_rd(int mi, logic {{ A }} a);
       wr(mi, a, $urandom);
       rd(mi, a);
     endtask
@@ -307,14 +307,14 @@ package {{ m.name }}_test_pkg;
       foreach (c.m_cfg[i]) c.m_cfg[i].ready_after_valid = 1;
       foreach (c.s_cfg[i]) c.s_cfg[i].ready_after_valid = 1;
       for (int i = 0; i < NAPB_VIP; i++) begin
-        logic [31:0] b = apb_vip_base(i);
+        logic {{ A }} b = apb_vip_base(i);
         c.apb_cfg_h[i].err_lo = b + 32'hF00;
         c.apb_cfg_h[i].err_hi = b + 32'hFFF;
       end
 {% if m.noc.model == 'mesh' %}      // mesh: SLVERR and DECERR windows on every slave VIP (their response
       // bits are NoC RTL ports here)
       foreach (c.s_cfg[i]) begin
-        logic [31:0] b = err_base(AXI_S_PORT[i]);
+        logic {{ A }} b = err_base(AXI_S_PORT[i]);
         c.s_cfg[i].add_err_range(b, b + 32'h7F, AXI4_SLVERR);
         c.s_cfg[i].add_err_range(b + 32'h80, b + 32'hFF, AXI4_DECERR);
 {% if m.chi.rn %}        // CHI: the same windows one granule up (the other home's NoSnp requests)
@@ -324,7 +324,7 @@ package {{ m.name }}_test_pkg;
 {% endif %}    endfunction
 {% if m.noc.model == 'mesh' %}
     // +0xE00 of master 0's 4 KB block in port si: no other phase uses it
-    function logic [31:0] err_base(int si);
+    function logic {{ A }} err_base(int si);
       return (PATH_ADDR[0][si] & ~32'hFFF) | 32'hE00;
     endfunction
 
@@ -337,9 +337,9 @@ package {{ m.name }}_test_pkg;
       return r < 0 ? 0 : r;
     endfunction
 
-    function logic [31:0] target_size(int si);
-{% for t in m.targets %}      if (si == {{ loop.index0 }}) return 32'h{{ '%08X'|format(t.size) }};
-{% endfor %}      return 32'h1000;
+    function logic {{ A }} target_size(int si);
+{% for t in m.targets %}      if (si == {{ loop.index0 }}) return {{ t.size|sv_ha }};
+{% endfor %}      return {{ AW }}'h1000;
     endfunction
 
     // mesh: slave error responses, every address bit of every target from
@@ -353,7 +353,7 @@ package {{ m.name }}_test_pkg;
       end
       if (vm.size() == 0) return;
       for (int si = 0; si < NS; si++) begin
-        logic [31:0] b = err_base(si);
+        logic {{ A }} b = err_base(si);
         if (S_KIND[si] != "channel" && S_KIND[si] != "memory" && S_KIND[si] != "vip") continue;
         env.sb.ign_lo.push_back(b);
         env.sb.ign_hi.push_back(b + 32'h100);
@@ -381,7 +381,7 @@ package {{ m.name }}_test_pkg;
       `uvm_info("COV_PHASE", "decerr walk", UVM_LOW)
       // every master: each address bit at a decode miss (DECERR in the master NI)
       foreach (vm[i])
-        for (int bit_ = 2; bit_ < 32; bit_++)
+        for (int bit_ = 2; bit_ < {{ AW }}; bit_++)
           if ({{ m.prefix }}_decode(32'd1 << bit_) == S_DEF) begin
             for (int k = 0; k < 4; k++) run_item(vm[i], 0, 32'd1 << bit_, 1, 2, AXI4_INCR);   // every slot
             for (int k = 0; k < 4; k++) run_item(vm[i], 1, 32'd1 << bit_, 1, 2, AXI4_INCR);
@@ -394,7 +394,7 @@ package {{ m.name }}_test_pkg;
       foreach (vm[i]) begin
         int mi = vm[i], si = mem_port(mi);
         bit ahb = M_PROTO[mi] == "ahb" || S_PROTO[si] == "ahb";
-        logic [31:0] a = (PATH_ADDR[mi][si] & ~32'hFFF) | 32'h800;
+        logic {{ A }} a = (PATH_ADDR[mi][si] & ~32'hFFF) | 32'h800;
         shapes(mi, a, 0, ahb);
         for (int wr = 1; wr >= 0; wr--) begin
           run_item(mi, wr, a + 32'h24, 16, 2, AXI4_WRAP);
@@ -429,15 +429,15 @@ package {{ m.name }}_test_pkg;
       end
     endtask
 {% endif %}
-    function logic [31:0] apb_vip_base(int i);
+    function logic {{ A }} apb_vip_base(int i);
       foreach (APB_SLOT_NAME[k])
         if (APB_SLOT_NAME[k] == APB_VIP_NAME[i]) return APB_BASE + (APB_MAPPED_SLOT[k] << 12);
       return APB_BASE;
     endfunction
 
     // first (or last) empty APB slot (answers SLVERR), 0 when every slot is mapped
-    function logic [31:0] empty_slot(bit last = 0);
-      logic [31:0] r = 0;
+    function logic {{ A }} empty_slot(bit last = 0);
+      logic {{ A }} r = 0;
       for (int sl = 0; sl < APB_NSLOTS; sl++) begin
         bit used = 0;
         foreach (APB_MAPPED_SLOT[k]) if (APB_MAPPED_SLOT[k] == sl) used = 1;
@@ -446,7 +446,7 @@ package {{ m.name }}_test_pkg;
       return r;
     endfunction
 
-    task run_item(int mi, bit wr, logic [31:0] a, int beats, bit [2:0] size, axi4_burst_e burst,
+    task run_item(int mi, bit wr, logic {{ A }} a, int beats, bit [2:0] size, axi4_burst_e burst,
                   int partial = 0, int w_gap = 0);
       axi4_item t = axi4_api::make(wr, a, beats, size, burst, 8'($urandom_range((1 << ID_WIDTH) - 1, 0)));
       t.prot = 3'($urandom);
@@ -462,7 +462,7 @@ package {{ m.name }}_test_pkg;
     // every burst shape, written then read back. AHB-Lite has no write strobes
     // and only aligned transfers (noc_axi2ahb / noc_ahb2axi), so a path with an
     // AHB master or slave gets no partial strobes and no unaligned word beats.
-    task shapes(int mi, logic [31:0] a, bit long_ok, bit ahb = 0);
+    task shapes(int mi, logic {{ A }} a, bit long_ok, bit ahb = 0);
       for (int wr = 1; wr >= 0; wr--) begin
         run_item(mi, wr, a,          4,  2, AXI4_FIXED);
         run_item(mi, wr, a,          1,  2, AXI4_FIXED);
@@ -477,7 +477,7 @@ package {{ m.name }}_test_pkg;
     endtask
 
     task body();
-      logic [31:0] hole = empty_slot();
+      logic {{ A }} hole = empty_slot();
       // +cov_part=N runs one part only (0 or none: all), so a big bench can
       // spread the test over several runs whose coverage merges: 1 RAL, burst
       // shapes, APB ports; 2 / 3 mesh error and address walks of the even / odd
@@ -532,7 +532,7 @@ package {{ m.name }}_test_pkg;
       if (part == 2 || part == 3) mesh_extra(part - 2);
       if (part == 4 || part == 5) pipe_stress(part - 3);
 {% endif %}      if (part <= 1) for (int i = 0; i < NAPB_VIP; i++) begin
-        logic [31:0] b = apb_vip_base(i);
+        logic {{ A }} b = apb_vip_base(i);
         int mi = first_vip();
         axi4_item t;
         for (int p = 0; p < 2; p++) begin               // every read-data bit both ways
@@ -565,7 +565,7 @@ package {{ m.name }}_test_pkg;
     // map) in between. The writers race by design: the coherent window is not
     // scoreboarded in this last phase (the coherence test and the generated
     // single-writer assertion check coherence).
-    localparam logic [31:0] CHI_CB = 32'h{{ '%08X'|format(m.chi.base) }};
+    localparam logic {{ A }} CHI_CB = {{ m.chi.base|sv_ha }};
     localparam int CHI_GRAN = {{ m.chi.granule }};
     localparam int CHI_NL = {{ m.chi.lines }};
     task chi_stress();
@@ -624,9 +624,9 @@ package {{ m.name }}_test_pkg;
       if (c.size() < 2) return;
       for (int g = 0; g < 4; g++)
         for (int j = 0; j < 2 * CHI_NL; j++) begin
-          automatic logic [31:0] x = CHI_CB + g * CHI_GRAN + 32'h800 + (j % CHI_NL) * 64;
-          automatic logic [31:0] y = x + CHI_NL * 64 * (1 + j / CHI_NL);      // same set, another tag
-          automatic logic [31:0] z = x + CHI_NL * 64 * 3;                     // a third tag
+          automatic logic {{ A }} x = CHI_CB + g * CHI_GRAN + 32'h800 + (j % CHI_NL) * 64;
+          automatic logic {{ A }} y = x + CHI_NL * 64 * (1 + j / CHI_NL);      // same set, another tag
+          automatic logic {{ A }} z = x + CHI_NL * 64 * 3;                     // a third tag
           automatic int a0 = c[j % 2], a1 = c[(j + 1) % 2];
           // a clean victim's Evict racing another RN-F's ReadUnique of it
           rd(a0, z);
@@ -645,13 +645,13 @@ package {{ m.name }}_test_pkg;
         end
     endtask
 
-    logic [31:0] chi_csz = 32'h1000;
+    logic {{ A }} chi_csz = {{ AW }}'h1000;
 
     // a random word address outside the map (so every address bit, on every home), or 0
-    function logic [31:0] chi_unmapped();
-      logic [31:0] r = 0;
+    function logic {{ A }} chi_unmapped();
+      logic {{ A }} r = 0;
       for (int j = 0; j < 64 && r == 0; j++) begin
-        logic [31:0] t = $urandom & ~32'h3F;
+        logic {{ A }} t = {{ '$urandom' if AW == 32 else AW ~ "'({$urandom, $urandom})" }} & ~32'h3F;
         if ({{ m.prefix }}_decode(t) == S_DEF) r = t;
       end
       return r;
@@ -666,7 +666,7 @@ package {{ m.name }}_test_pkg;
         int r = $urandom_range(99, 0), beats = ahb ? $urandom_range(4, 1) : $urandom_range(16, 1);
         bit wr = $urandom_range(1, 0);
         axi4_burst_e bt = AXI4_INCR;
-        logic [31:0] a;
+        logic {{ A }} a;
         if (r < 55)                       // hot lines: 2 tags x 4 granules, 4 or all sets
           a = CHI_CB + ($urandom_range(3, 0) * CHI_GRAN) + ($urandom_range(1, 0) * CHI_NL * 64)
               + ($urandom_range(r < 30 ? 3 : CHI_NL - 1, 0) << 6) + ($urandom_range(15, 0) << 2);
@@ -681,8 +681,9 @@ package {{ m.name }}_test_pkg;
           run_item(mi, 0, a, 8, 2, AXI4_INCR);
           continue;
         end else if (r < 75 || !chi) begin    // anywhere in the coherent window
-          a = CHI_CB + ($urandom_range(chi_csz / 4 - 1, 0) << 2);
-          if (!chi && !ahb && r >= 90) bt = AXI4_FIXED;   // RN-I FIXED chunks through the home
+{% if AW == 32 %}          a = CHI_CB + ($urandom_range(chi_csz / 4 - 1, 0) << 2);
+{% else %}          a = CHI_CB + (({{ AW }}'({$urandom, $urandom}) % (chi_csz / 4)) << 2);   // every bit of a window over 4 GiB
+{% endif %}          if (!chi && !ahb && r >= 90) bt = AXI4_FIXED;   // RN-I FIXED chunks through the home
           if (!chi && !ahb && r >= 85 && r < 90) begin   // RN-I narrow beats at odd addresses
             bit [2:0] sz = $urandom_range(1, 0);
             a += $urandom_range(3, 0);
@@ -716,7 +717,7 @@ package {{ m.name }}_test_pkg;
       // FIXED bursts on every slave port from a full AXI master
       if (!chi && !ahb)
         for (int si = 0; si < NS; si++) begin
-          logic [31:0] b = (S_KIND[si] == "apb_bridge") ? (NAPB_VIP ? apb_vip_base(0) + 32'h300 : empty_slot())
+          logic {{ A }} b = (S_KIND[si] == "apb_bridge") ? (NAPB_VIP ? apb_vip_base(0) + 32'h300 : empty_slot())
                                                         : (PATH_ADDR[mi][si] & ~32'hFFF) | 32'h700;
           if (b == 0) continue;
           run_item(mi, 1, b, 4, 2, AXI4_FIXED);
@@ -767,7 +768,7 @@ package {{ m.name }}_test_pkg;
         env.cfg.set_timing(fast ? 0 : 2);
         foreach (env.cfg.s_cfg[i]) env.cfg.s_cfg[i].access_latency = fast ? 0 : acc[i];
         for (int si = 0; si < NS; si++) begin
-          logic [31:0] apb = NAPB_VIP ? apb_vip_base(0) + 32'h200 : empty_slot();
+          logic {{ A }} apb = NAPB_VIP ? apb_vip_base(0) + 32'h200 : empty_slot();
           if (S_KIND[si] == "apb_bridge" && pass < 6) continue;
           // twins: the deep read / write queues (passes 0, 1) and the slow
           // writes that keep several bursts waiting for B (pass 4) only
@@ -779,7 +780,7 @@ package {{ m.name }}_test_pkg;
               automatic int mi = ms[i], kk = k, s = si;
               automatic bit mixed = pass % 3 == 2;
               automatic int w = mixed ? kk % 2 : pass % 3;
-              automatic logic [31:0] a = (mixed && !w) ? (PATH_ADDR[mi][s] & ~32'hFFF) | 32'hC00
+              automatic logic {{ A }} a = (mixed && !w) ? (PATH_ADDR[mi][s] & ~32'hFFF) | 32'hC00
                                                        : PATH_ADDR[mi][s] & ~32'h3F;
               automatic int n = (pass >= 6) ? 1 : w ? ((pass % 3 == 2) ? 1 : 16) : (kk < 12) ? 16 : 1 + kk % 8;
               if (S_KIND[s] == "apb_bridge")      // reads below the writes, writes per master
@@ -816,7 +817,7 @@ package {{ m.name }}_test_pkg;
       // FIFOs of the busy outputs fill up. Odd threads write (own address),
       // even threads read the never-written +0xC00 region.
       begin
-        logic [31:0] apb = NAPB_VIP ? apb_vip_base(0) + 32'h200 : empty_slot();
+        logic {{ A }} apb = NAPB_VIP ? apb_vip_base(0) + 32'h200 : empty_slot();
         for (int i = 0; i < ms.size(); i++)
           for (int k = 0; k < 16; k++) begin
             automatic int mi = ms[i], kk = k, ii = i;
@@ -824,7 +825,7 @@ package {{ m.name }}_test_pkg;
               for (int j = 0; j < 24; j++) begin
                 int s = (kk + j) % NS;
                 bit w = kk % 2;
-                logic [31:0] a;
+                logic {{ A }} a;
                 if (S_KIND[s] == "apb_bridge") s = (s + 1) % NS;
                 if (kk <= 1) for (int x = 0; x < NS; x++) if (S_KIND[x] == "apb_bridge") s = x;
                 if (S_KIND[s] == "apb_bridge")
@@ -844,7 +845,7 @@ package {{ m.name }}_test_pkg;
       // masters' flit trains meet at one router output and its inputs fill
       // up (the masters' 16 chunks in flight are just enough for 8 queued)
       begin
-        logic [31:0] apb = NAPB_VIP ? apb_vip_base(0) + 32'h200 : empty_slot();
+        logic {{ A }} apb = NAPB_VIP ? apb_vip_base(0) + 32'h200 : empty_slot();
         for (int si = 0; si < NS; si++) begin
           if (twin_port(si)) continue;
           for (int i = 0; i < ms.size(); i++) begin
@@ -949,7 +950,7 @@ package {{ m.name }}_test_pkg;
 {% endif %}
     // RTL slave port: every address bit of its window both ways, 256-beat bursts
     task rtl_slave_walk(int mi, int si);
-      logic [31:0] base = S_BASE[si], size = 32'h1000;
+      logic {{ A }} base = S_BASE[si]{{ ', size' if AW == 32 else ';\n      logic [31:0] size' }} = 32'h1000;
       size = rtl_slave_size(si);
       for (int b = 2; (32'd1 << b) < size; b++) begin
         run_item(mi, 0, base + (32'd1 << b), 1, 2, AXI4_INCR);
@@ -960,9 +961,9 @@ package {{ m.name }}_test_pkg;
       run_item(mi, 0, base, 1, 2, AXI4_INCR);
     endtask
 
-    function logic [31:0] rtl_slave_size(int si);
-{% for t in m.slaves %}      if (si == S_{{ t.name|upper }}) return 32'h{{ '%08X'|format(t.size) }};
-{% endfor %}      return 32'h1000;
+    function logic {{ A }} rtl_slave_size(int si);
+{% for t in m.slaves %}      if (si == S_{{ t.name|upper }}) return {{ t.size|sv_ha }};
+{% endfor %}      return {{ AW }}'h1000;
     endfunction
 
     // first VIP master, preferring a full AXI4 one (strobes, unaligned beats)
@@ -974,7 +975,7 @@ package {{ m.name }}_test_pkg;
 
     // APB port: 256-beat bursts, and a read racing a write so the bridge is
     // busy when the next request arrives (READY low while VALID)
-    task apb_port_stress(logic [31:0] hole, logic [31:0] hole_hi);
+    task apb_port_stress(logic {{ A }} hole, logic {{ A }} hole_hi);
       int ma = first_vip(), mb = -1;
       for (int mi = ma + 1; mi < NM; mi++) if (mb < 0 && vip_master(mi)) mb = mi;
       run_item(ma, 1, hole, 256, 2, AXI4_INCR);
@@ -1034,8 +1035,8 @@ package {{ m.name }}_test_pkg;
   //    The flags race by design and are not scoreboard-checked.
   class {{ m.name }}_coherence_test extends {{ m.name }}_base_test;
     `uvm_component_utils({{ m.name }}_coherence_test)
-    localparam bit [31:0] CB = 32'h{{ '%08X'|format(m.chi.base) }};
-    localparam bit [31:0] FS = CB, MG = CB + 32'h1000, PC = CB + 32'h2000;
+    localparam bit {{ A }} CB = {{ m.chi.base|sv_ha }};
+    localparam bit {{ A }} FS = CB, MG = CB + 32'h1000, PC = CB + 32'h2000;
     int pm [$];
     int n_pc_err;
 
@@ -1043,12 +1044,12 @@ package {{ m.name }}_test_pkg;
       super.new(name, parent);
     endfunction
 
-    task rd32(int mi, logic [31:0] a, output bit [31:0] d);
+    task rd32(int mi, logic {{ A }} a, output bit [31:0] d);
       axi4_resp_e r;
       axi4_api::read32(env.m_agent[mi].sqr, a, d, r);
     endtask
 
-    task automatic burst(int mi, bit wr, logic [31:0] a, int beats);
+    task automatic burst(int mi, bit wr, logic {{ A }} a, int beats);
       axi4_item t = axi4_api::make(wr, a, beats);
       axi4_api::run(env.m_agent[mi].sqr, t);
     endtask
@@ -1058,7 +1059,7 @@ package {{ m.name }}_test_pkg;
       repeat (2 * items) begin
         int ln = $urandom_range(7, 0);
         int w = k + np * $urandom_range((16 - 1 - k) / np, 0);
-        logic [31:0] a = FS + ln * 64 + w * 4;
+        logic {{ A }} a = FS + ln * 64 + w * 4;
         if (w >= 16) continue;
         if ($urandom_range(1, 0)) wr(pm[k], a, $urandom);
         else rd(pm[k], a);
@@ -1068,7 +1069,7 @@ package {{ m.name }}_test_pkg;
     task automatic migrate(int k, int round);
       int np = pm.size();
       for (int p = 0; p < 8; p++) begin
-        logic [31:0] base = MG + p * 128;
+        logic {{ A }} base = MG + p * 128;
         if ((p + round) % np != k) continue;
         repeat (4) begin
           int beats = $urandom_range(16, 1);

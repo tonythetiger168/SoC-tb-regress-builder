@@ -13,13 +13,14 @@
 //  * HRESP = ERROR on a beat gives SLVERR (BRESP: any beat; RRESP: that beat).
 // ============================================================================
 module noc_axi2ahb #(
-  parameter int IDW = 4
+  parameter int IDW = 4,
+  parameter int AW  = 32                  // AXI address width (the 32-bit side keeps addr[31:0])
 )(
   input  logic           clk,
   input  logic           rst_n,
   // AXI4 slave
   input  logic [IDW-1:0] s_awid,
-  input  logic [31:0]    s_awaddr,
+  input  logic [AW-1:0]  s_awaddr,
   input  logic [7:0]     s_awlen,
   input  logic [2:0]     s_awsize,
   input  logic [1:0]     s_awburst,
@@ -36,7 +37,7 @@ module noc_axi2ahb #(
   output logic           s_bvalid,
   input  logic           s_bready,
   input  logic [IDW-1:0] s_arid,
-  input  logic [31:0]    s_araddr,
+  input  logic [AW-1:0]  s_araddr,
   input  logic [7:0]     s_arlen,
   input  logic [2:0]     s_arsize,
   input  logic [1:0]     s_arburst,
@@ -103,11 +104,11 @@ module noc_axi2ahb #(
     end else begin
       case (st)
         IDLE: if (take_wr) begin
-          is_wr <= 1'b1; id_q <= s_awid; addr_q <= s_awaddr; start_q <= s_awaddr; len_q <= s_awlen;
+          is_wr <= 1'b1; id_q <= s_awid; addr_q <= s_awaddr[31:0]; start_q <= s_awaddr[31:0]; len_q <= s_awlen;
           size_q <= s_awsize; burst_q <= s_awburst; prot_q <= s_awprot; beat_q <= '0; err_q <= 1'b0;
           last_rd <= 1'b0; st <= WDATA;
         end else if (take_rd) begin
-          is_wr <= 1'b0; id_q <= s_arid; addr_q <= s_araddr; start_q <= s_araddr; len_q <= s_arlen;
+          is_wr <= 1'b0; id_q <= s_arid; addr_q <= s_araddr[31:0]; start_q <= s_araddr[31:0]; len_q <= s_arlen;
           size_q <= s_arsize; burst_q <= s_arburst; prot_q <= s_arprot; beat_q <= '0; err_q <= 1'b0;
           last_rd <= 1'b1; st <= ADDR;
         end

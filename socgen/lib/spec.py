@@ -111,8 +111,11 @@ def elaborate(raw, path="<spec>"):
     m.addr_width = num(bus.get("addr_width", 32), "bus.addr_width")
     m.data_width = num(bus.get("data_width", 32), "bus.data_width")
     m.id_width = num(bus.get("id_width", 4), "bus.id_width")
-    if m.addr_width != 32 or m.data_width != 32:
-        raise SpecError("bus: the bundled AXI4 VIP is 32-bit address / 32-bit data")
+    if m.data_width != 32:
+        raise SpecError("bus.data_width: 32 (the bundled AXI4 VIP is 32-bit data)")
+    if not 32 <= m.addr_width <= 52:
+        raise SpecError("bus.addr_width: 32..52 (RISC-V Sv39 / Sv48 physical addresses go to 56; "
+                        "the generated NoC is checked up to 52)")
     if not 1 <= m.id_width <= 4:
         raise SpecError("bus.id_width: 1..4 (the NoC adds no ID bits; the VIP carries 8)")
 
@@ -367,6 +370,7 @@ def elaborate(raw, path="<spec>"):
     if len(m.targets) > 63:
         raise SpecError("at most 63 NoC slave ports")
     _check_overlap(m)
+    _check_wide(m)
     _check_names(m)
     _chi(m, raw.get("chi"), model, cols, rows)
 
@@ -819,6 +823,38 @@ def _check_overlap(m):
             raise SpecError(f"address windows of {a[2]} and {b[2]} overlap")
 
 
+def _check_wide(m):
+    """bus.addr_width > 32: the generated mesh NoC, AXI4 VIP memories and
+    32-bit register buses. APB / AHB-Lite / AXI4-Lite slave ports keep 32-bit
+    addresses, so they (and the APB window) must sit below 4 GiB; masters are
+    AXI4, ACE-Lite or CHI; the RTL DRAM models, RTL masters / slaves and the
+    IOMMU model are 32-bit."""
+    if m.addr_width == 32:
+        return
+    w = f"bus.addr_width {m.addr_width}"
+    if m.noc.model != "mesh":
+        raise SpecError(f"{w}: needs noc.model: mesh")
+    if m.iommus:
+        raise SpecError(f"{w}: the IOMMU model is 32-bit")
+    for x in m.masters:
+        if x.kind == "rtl":
+            raise SpecError(f"{w}: RTL master {x.name} (RTL masters are 32-bit)")
+        if x.protocol in ("ahb", "axi4lite"):
+            # the tests reach every target from every master; a 32-bit master port
+            # would alias the targets above 4 GiB (put it behind an AXI4 bridge)
+            raise SpecError(f"{w}: master {x.name}: {PROTO_32[x.protocol]} masters have 32-bit "
+                            "addresses; use an AXI4 / ACE-Lite / CHI port")
+    for t in m.targets:
+        if t.kind == "rtl" or (t.kind == "channel" and getattr(t, "model", "vip") != "vip"):
+            raise SpecError(f"{w}: {t.name}: RTL models are 32-bit (use model: vip)")
+        if (t.protocol != "axi4" or t.kind == "apb_bridge") and t.base + t.size > 1 << 32:
+            raise SpecError(f"{w}: {t.name}: {PROTO_32[t.protocol] if t.kind != 'apb_bridge' else 'APB'} "
+                            "ports have 32-bit addresses; place it below 4 GiB")
+
+
+PROTO_32 = {"apb": "APB", "ahb": "AHB-Lite", "axi4lite": "AXI4-Lite", "axi4": "AXI4"}
+
+
 def _check_names(m):
     seen = {}
     names = [x.name for x in m.masters] + [x.name for x in m.targets] + \
@@ -996,6 +1032,7 @@ def _derive_regions(m):
                 base = gr.base + off
             else:
                 base, size = gr.base + ms.index * gr.slice, gr.slice
+                size = min(size, 0xFFFF_F000)   # the traffic window size is 32-bit (wide SoCs)
             if prof.pattern == "block2d" and prof.stride * prof.block[1] > size:
                 raise SpecError(f"{what}: block2d frame (stride x lines) larger than its region in {g}")
             out.append(Obj(group=g, kind="mem", base=base, size=size))

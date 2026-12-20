@@ -16,11 +16,11 @@ import math
 
 # AMBA port signals: (name, width, direction seen from the endpoint that drives
 # the request, i.e. "o" = driven by the master side)
-AXI4 = [("awid", "IDW", "o"), ("awaddr", 32, "o"), ("awlen", 8, "o"), ("awsize", 3, "o"),
+AXI4 = [("awid", "IDW", "o"), ("awaddr", "AW", "o"), ("awlen", 8, "o"), ("awsize", 3, "o"),
         ("awburst", 2, "o"), ("awprot", 3, "o"), ("awvalid", 1, "o"), ("awready", 1, "i"),
         ("wdata", 32, "o"), ("wstrb", 4, "o"), ("wlast", 1, "o"), ("wvalid", 1, "o"), ("wready", 1, "i"),
         ("bid", "IDW", "i"), ("bresp", 2, "i"), ("bvalid", 1, "i"), ("bready", 1, "o"),
-        ("arid", "IDW", "o"), ("araddr", 32, "o"), ("arlen", 8, "o"), ("arsize", 3, "o"),
+        ("arid", "IDW", "o"), ("araddr", "AW", "o"), ("arlen", 8, "o"), ("arsize", 3, "o"),
         ("arburst", 2, "o"), ("arprot", 3, "o"), ("arvalid", 1, "o"), ("arready", 1, "i"),
         ("rid", "IDW", "i"), ("rdata", 32, "i"), ("rresp", 2, "i"), ("rlast", 1, "i"),
         ("rvalid", 1, "i"), ("rready", 1, "o")]
@@ -87,11 +87,22 @@ def params(m):
     return p
 
 
+_AW = [32]   # address width of the SoC being generated (set by cfg_pkg / noc_module / tb_hookup)
+
+
+def _set_aw(m):
+    _AW[0] = m.addr_width
+    # bridge parameter: only for SoCs wider than 32 bits (32-bit output unchanged)
+    return "" if m.addr_width == 32 else ", .AW(ADDR_W)"
+
+
 def _w(width):
     if width == 1:
         return ""
     if width == "IDW":
         return "[ID_WIDTH-1:0] "
+    if width == "AW":
+        return f"[{_AW[0] - 1}:0] "
     return f"[{width - 1}:0] "
 
 
@@ -103,6 +114,7 @@ def _decl(width, name, pkg=""):
 
 
 def cfg_pkg(m):
+    _set_aw(m)
     p = params(m)
     P = f"{m.name}_pkg"
     gws = m.chiplet.gateways if p["ngw"] else []
@@ -138,6 +150,8 @@ package noc_cfg_pkg;
   localparam int MESH_Y = {m.noc.rows};
   localparam int XB = {p['xb']}, YB = {p['yb']};          // mesh coordinate bits{' (orca_pkg NOC_X_BITS / NOC_Y_BITS)' if m.noc.router_ip == 'orca' else ''}
   localparam int PAYLOAD_W = 512;         // orca_pkg NOC_DATA_WIDTH
+  localparam int ADDR_W = {m.addr_width};            // physical address bits (bus.addr_width)
+  typedef logic [ADDR_W-1:0] addr_t;
 
   typedef enum logic [1:0] {{ FT_HEAD = 2'd0, FT_BODY = 2'd1, FT_TAIL = 2'd2, FT_SINGLE = 2'd3 }} ftype_e;
 
@@ -201,26 +215,26 @@ package noc_cfg_pkg;
 
   // ---------------- address map: {P}::{m.prefix}_decode ----------------
   // the slave port that owns address a
-  function automatic logic [EPB-1:0] decode_tgt(logic [31:0] a);
+  function automatic logic [EPB-1:0] decode_tgt(addr_t a);
     int s = {P}::{m.prefix}_decode(a);
     return (s >= NS) ? EP_NONE : EPB'(NM + s);
   endfunction
 
   // coherent (cacheable) memory: the HN-F serves it
-  function automatic logic cacheable(logic [31:0] a);
+  function automatic logic cacheable(addr_t a);
     int s = {P}::{m.prefix}_decode(a);
     return NHN != 0 && s < NS && S_COH[s];
   endfunction
 
   // the home of address a: granule-interleaved over the NHN homes, xor-folded
-  function automatic logic [EPB-1:0] hn_ep(logic [31:0] a);
+  function automatic logic [EPB-1:0] hn_ep(addr_t a);
     logic [31:0] k;
     k = (HN_K == 0) ? 32'd0 : (((a >> HN_G) ^ (a >> (HN_G + HN_K))) & ((32'd1 << HN_K) - 1));
     return EPB'(HN_EP + int'(k));
   endfunction
 
   // where a master NI sends a chunk: the slave port, or the home for coherent memory
-  function automatic logic [EPB-1:0] decode(logic [31:0] a);
+  function automatic logic [EPB-1:0] decode(addr_t a);
     return cacheable(a) ? hn_ep(a) : decode_tgt(a);
   endfunction
 
@@ -237,7 +251,7 @@ package noc_cfg_pkg;
     logic [EPB-1:0]    dst_ep;
     logic [EPB-1:0]    src_ep;
     logic [TAGW-1:0]   tag;
-    logic [31:0]       addr;              // first word address (requests)
+    addr_t             addr;              // first word address (requests)
     logic [2:0]        nm1;               // words - 1
     logic [2:0]        size;              // AxSIZE of each word access (<= 2)
     logic              fixed;             // FIXED burst (else INCR)
@@ -266,7 +280,7 @@ package noc_cfg_pkg;
   typedef struct packed {{
     logic [TAGW-1:0] txnid;
     logic [5:0]      opcode;
-    logic [31:0]     addr;
+    addr_t           addr;
     logic [2:0]      size;
     logic [2:0]      nm1;
   }} chi_req_t;
@@ -274,7 +288,7 @@ package noc_cfg_pkg;
     logic [EPB-1:0]  nid;                 // SrcID (the home)
     logic [TAGW-1:0] txnid;
     logic [4:0]      opcode;
-    logic [31:0]     addr;
+    addr_t           addr;
     logic [EPB-1:0]  fwdnid;              // DCT: the requester to forward to
     logic [TAGW-1:0] fwdtxnid;
   }} chi_snp_t;
@@ -359,6 +373,7 @@ def _ports(prefix, sigs, noc_is_master):
 
 def noc_module(m):
     """<soc>_noc: named AMBA ports, adapters, NIs and the mesh"""
+    aw = _set_aw(m)
     p = params(m)
     ni = m.noc_ni
     hdr = [f"// SPDX-License-Identifier: Apache-2.0",
@@ -427,7 +442,7 @@ def noc_module(m):
             if x.protocol == "ace_lite":
                 L.append(f"  logic {a}_awnosnp, {a}_arnosnp;")
                 nosnp = [f"{a}_awnosnp", f"{a}_arnosnp"]
-                L.append(f"  noc_acelite2axi #(.IDW(ID_WIDTH)) u_{x.name}_acel (.clk, .rst_n,")
+                L.append(f"  noc_acelite2axi #(.IDW(ID_WIDTH){aw}) u_{x.name}_acel (.clk, .rst_n,")
                 L.append("    " + ", ".join(f".s_{n}({x.name}_{n})" for n, _, _ in ACELITE) + ",")
                 L.append("    " + ", ".join(f".m_{n}({a}_{n})" for n in axi_names) + f", .m_awnosnp({a}_awnosnp), .m_arnosnp({a}_arnosnp));")
             elif x.protocol == "axi4lite":
@@ -437,7 +452,7 @@ def noc_module(m):
                       f"  assign {a}_awburst = 2'b01;", f"  assign {a}_wlast = 1'b1;", f"  assign {a}_arid = '0;",
                       f"  assign {a}_arlen = 8'd0;", f"  assign {a}_arsize = 3'd2;", f"  assign {a}_arburst = 2'b01;"]
             else:   # ahb
-                L.append(f"  noc_ahb2axi #(.IDW(ID_WIDTH)) u_{x.name}_ahb (.clk, .rst_n,")
+                L.append(f"  noc_ahb2axi #(.IDW(ID_WIDTH){aw}) u_{x.name}_ahb (.clk, .rst_n,")
                 L.append("    " + ", ".join(f".{n}({x.name}_{n})" for n, _, _ in AHB_MST) + ",")
                 L.append("    " + ", ".join(f".m_{n}({a}_{n})" for n in axi_names) + ");")
         L.append(f"  noc_ni_mst #(.SELF({i}), .DW(32), .IDW(ID_WIDTH), .MAXB({ni.maxb}), .MAXO({ni.maxo})) u_ni_{x.name} (")
@@ -458,16 +473,16 @@ def noc_module(m):
             conn = {n: f"{a}_{n}" for n in axi_names}
             s_conn = ", ".join(f".s_{n}({a}_{n})" for n in axi_names)
             if t.protocol == "axi4lite":
-                L.append(f"  noc_axi2lite #(.IDW(ID_WIDTH)) u_{t.name}_lite (.clk, .rst_n,")
+                L.append(f"  noc_axi2lite #(.IDW(ID_WIDTH){aw}) u_{t.name}_lite (.clk, .rst_n,")
                 L.append(f"    {s_conn},")
                 L.append("    " + ", ".join(f".m_{n}({t.name}_{n})" for n, _, _ in LITE) + ");")
             elif t.protocol == "ahb":
                 L.append(f"  assign {t.name}_hsel = 1'b1;")
-                L.append(f"  noc_axi2ahb #(.IDW(ID_WIDTH)) u_{t.name}_ahb (.clk, .rst_n,")
+                L.append(f"  noc_axi2ahb #(.IDW(ID_WIDTH){aw}) u_{t.name}_ahb (.clk, .rst_n,")
                 L.append(f"    {s_conn},")
                 L.append("    " + ", ".join(f".{n}({t.name}_{n})" for n, _, _ in AHB_SLV if n != "hsel") + ");")
             else:   # apb
-                L.append(f"  axi2apb_bridge #(.IDW(ID_WIDTH)) u_{t.name}_apb (.clk, .rst_n,")
+                L.append(f"  axi2apb_bridge #(.IDW(ID_WIDTH){aw}) u_{t.name}_apb (.clk, .rst_n,")
                 L.append("    " + ", ".join(f".{n}({a}_{n})" for n in axi_names) + ",")
                 L.append("    " + ", ".join(f".{n}({t.name}_{n})" for n, _, _ in APB) + ");")
         # the slave NI issues ID 0 and ignores BID / RID
@@ -561,6 +576,8 @@ def _chiplet(m, p):
 
 def tb_hookup(m):
     """tb_top text: the <soc>_noc instance between the VIP ports m_if / s_if"""
+    aw = _set_aw(m)
+    aw_t = aw.replace("ADDR_W", "noc_cfg_pkg::ADDR_W")
     L = ["  // ---------------- the generated NoC (noc.model: mesh) ----------------"]
     conns = []
     for x in m.masters:
@@ -587,11 +604,11 @@ def tb_hookup(m):
             L.append(f"    {vip},")
             L.append("    " + ", ".join(f".{n}({sh}_{n})" for n, _, _ in ACELITE) + ");")
         elif x.protocol == "axi4lite":
-            L.append(f"  noc_axi2lite #(.IDW(ID_WIDTH)) u_{x.name}_shim (.clk({m.clock.name}), .rst_n(aresetn),")
+            L.append(f"  noc_axi2lite #(.IDW(ID_WIDTH){aw_t}) u_{x.name}_shim (.clk({m.clock.name}), .rst_n(aresetn),")
             L.append(f"    {vip},")
             L.append("    " + ", ".join(f".m_{n}({sh}_{n})" for n, _, _ in LITE) + ");")
         else:
-            L.append(f"  noc_axi2ahb #(.IDW(ID_WIDTH)) u_{x.name}_shim (.clk({m.clock.name}), .rst_n(aresetn),")
+            L.append(f"  noc_axi2ahb #(.IDW(ID_WIDTH){aw_t}) u_{x.name}_shim (.clk({m.clock.name}), .rst_n(aresetn),")
             L.append(f"    {vip},")
             L.append("    " + ", ".join(f".{n}({sh}_{n})" for n, _, _ in AHB_SLV if n != "hsel") + ");")
             # the shim is the port's only AHB master: HREADY = the NoC's HREADYOUT
@@ -638,14 +655,14 @@ def tb_hookup(m):
                   f"  assign {S}.awburst = 2'b01;", f"  assign {S}.wlast = 1'b1;", f"  assign {S}.arid = '0;",
                   f"  assign {S}.arlen = 8'd0;", f"  assign {S}.arsize = 3'd2;", f"  assign {S}.arburst = 2'b01;"]
         elif t.protocol == "ahb":
-            L.append(f"  noc_ahb2axi #(.IDW(ID_WIDTH)) u_{t.name}_shim (.clk({m.clock.name}), .rst_n(aresetn),")
+            L.append(f"  noc_ahb2axi #(.IDW(ID_WIDTH){aw_t}) u_{t.name}_shim (.clk({m.clock.name}), .rst_n(aresetn),")
             L.append(f"    .hsel({sh}_hsel), .haddr({sh}_haddr), .htrans({sh}_htrans), .hwrite({sh}_hwrite),"
                      f" .hsize({sh}_hsize), .hburst({sh}_hburst), .hprot({sh}_hprot), .hwdata({sh}_hwdata),")
             L.append(f"    .hready({sh}_hready), .hrdata({sh}_hrdata), .hreadyout({sh}_hready), .hresp({sh}_hresp),")
             L.append(f"    {vip});")
             L += [f"  assign {S}.awid[7:ID_WIDTH] = '0;", f"  assign {S}.arid[7:ID_WIDTH] = '0;"]
         else:   # apb
-            L.append(f"  noc_apb2axi #(.IDW(ID_WIDTH)) u_{t.name}_shim (.clk({m.clock.name}), .rst_n(aresetn),")
+            L.append(f"  noc_apb2axi #(.IDW(ID_WIDTH){aw_t}) u_{t.name}_shim (.clk({m.clock.name}), .rst_n(aresetn),")
             L.append("    " + ", ".join(f".{n}({sh}_{n})" for n, _, _ in APB) + ",")
             L.append(f"    {vip});")
             L += [f"  assign {S}.awid[7:ID_WIDTH] = '0;", f"  assign {S}.arid[7:ID_WIDTH] = '0;"]

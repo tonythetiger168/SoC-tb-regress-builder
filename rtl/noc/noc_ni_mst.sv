@@ -28,7 +28,7 @@ module noc_ni_mst
   input  logic             rst_n,
   // ---------------- AXI4 slave port (from the master IP / VIP) ----------------
   input  logic [IDW-1:0]   s_awid,
-  input  logic [31:0]      s_awaddr,
+  input  logic [ADDR_W-1:0] s_awaddr,
   input  logic [7:0]       s_awlen,
   input  logic [2:0]       s_awsize,
   input  logic [1:0]       s_awburst,
@@ -46,7 +46,7 @@ module noc_ni_mst
   output logic             s_bvalid,
   input  logic             s_bready,
   input  logic [IDW-1:0]   s_arid,
-  input  logic [31:0]      s_araddr,
+  input  logic [ADDR_W-1:0] s_araddr,
   input  logic [7:0]       s_arlen,
   input  logic [2:0]       s_arsize,
   input  logic [1:0]       s_arburst,
@@ -75,7 +75,7 @@ module noc_ni_mst
 
   typedef struct packed {
     logic [IDW-1:0] id;
-    logic [31:0]    addr;
+    addr_t          addr;
     logic [7:0]     len;
     logic [2:0]     size;
     logic [1:0]     burst;
@@ -84,16 +84,16 @@ module noc_ni_mst
   } burst_t;
 
   // AXI4 A3.4.1 beat address
-  function automatic logic [31:0] beat_addr(burst_t b, int unsigned i);
-    logic [31:0] nb, aligned, wsize, wbase, r;
+  function automatic addr_t beat_addr(burst_t b, int unsigned i);
+    addr_t nb, aligned, wsize, wbase, r;
     // one return at the end: Verilator 5.052 loses the line coverage of
     // case arms that return directly
-    nb = 32'd1 << b.size;
+    nb = ADDR_W'(1) << b.size;
     aligned = b.addr & ~(nb - 1);
     case (b.burst)
       2'b00: r = b.addr;
       2'b10: begin
-        wsize = nb * (32'(b.len) + 1);
+        wsize = nb * (ADDR_W'(b.len) + 1);
         wbase = b.addr & ~(wsize - 1);
         r = wbase + ((aligned - wbase + i * nb) & (wsize - 1));
       end
@@ -107,7 +107,7 @@ module noc_ni_mst
   // break inside the unrolled loop)
   function automatic int unsigned chunk_beats(burst_t b, int unsigned i);
     int unsigned n = 1;
-    logic [31:0] nb = 32'd1 << b.size;
+    addr_t nb = ADDR_W'(1) << b.size;
     logic done = 1'b0;
     for (int unsigned k = 1; k < CW / R; k++) begin
       if (done || i + k > int'(b.len) ||
@@ -278,7 +278,7 @@ module noc_ni_mst
   int unsigned wh_n;                      // beats in the chunk being built
   logic        wh_lastc;                  // that chunk is the last of its burst
   logic [EPB-1:0] wh_dst;
-  logic [31:0] wh_a0;
+  addr_t       wh_a0;
   always_comb begin
     wh       = wb[wb_ip].b;
     wh_a0    = beat_addr(wh, int'(wb_i) - int'(wc_n));
