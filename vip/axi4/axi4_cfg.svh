@@ -2,7 +2,7 @@
 // axi4_cfg -- agent configuration
 class axi4_err_range extends uvm_object;
   `uvm_object_utils(axi4_err_range)
-  bit [31:0]  lo, hi;
+  axi4_addr_t lo, hi;
   axi4_resp_e resp = AXI4_SLVERR;
   function new(string name = "axi4_err_range");
     super.new(name);
@@ -40,13 +40,13 @@ class axi4_cfg extends uvm_object;
     super.new(name);
   endfunction
 
-  function void add_err_range(bit [31:0] lo, bit [31:0] hi, axi4_resp_e resp = AXI4_SLVERR);
+  function void add_err_range(axi4_addr_t lo, axi4_addr_t hi, axi4_resp_e resp = AXI4_SLVERR);
     axi4_err_range r = axi4_err_range::type_id::create("err_range");
     r.lo = lo; r.hi = hi; r.resp = resp;
     err_ranges.push_back(r);
   endfunction
 
-  function axi4_resp_e resp_for(bit [31:0] addr);
+  function axi4_resp_e resp_for(axi4_addr_t addr);
     foreach (err_ranges[i])
       if (addr >= err_ranges[i].lo && addr <= err_ranges[i].hi) return err_ranges[i].resp;
     return AXI4_OKAY;

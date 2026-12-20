@@ -69,7 +69,8 @@ module noc_hnf
   output logic       overflow
 );
   localparam int IB = $clog2(NL);
-  localparam int TW = 26 - IB;            // tag bits of a line address [31:6]
+  localparam int LW = ADDR_W - 6;         // line address bits [ADDR_W-1:6]
+  localparam int TW = LW - IB;            // tag bits of a line address
   localparam int QB = $clog2(QD);
   localparam int KB = (K > 1) ? $clog2(K) : 1;
 
@@ -82,8 +83,8 @@ module noc_hnf
   logic          sf_u [NRN][NL];
   logic [TW-1:0] sf_t [NRN][NL];
 
-  function automatic logic [IB-1:0] set_of(logic [25:0] l); return l[IB-1:0]; endfunction
-  function automatic logic [TW-1:0] tag_of(logic [25:0] l); return l[25:IB]; endfunction
+  function automatic logic [IB-1:0] set_of(logic [LW-1:0] l); return l[IB-1:0]; endfunction
+  function automatic logic [TW-1:0] tag_of(logic [LW-1:0] l); return l[LW-1:IB]; endfunction
 
   // one return at the end: Verilator 5.052 loses the branch coverage of a
   // return (or break / continue) inside an unrolled loop
@@ -94,7 +95,7 @@ module noc_hnf
   endfunction
 
   // does RN-F r hold line l (per the filter)?
-  function automatic logic holds(int r, logic [25:0] l);
+  function automatic logic holds(int r, logic [LW-1:0] l);
     return sf_v[r][set_of(l)] && sf_t[r][set_of(l)] == tag_of(l);
   endfunction
 
@@ -130,7 +131,7 @@ module noc_hnf
   pkt_t          cur [K];
   int            rqr [K];                 // requesting RN-F (-1: RN-I chunk)
   logic          ni_chunk [K];            // RN-I chunk
-  logic [25:0]   ln [K][2];
+  logic [LW-1:0]   ln [K][2];
   logic          nl2 [K], li [K];         // two lines; line in progress
   logic [NRN-1:0] snp_todo [K], snp_pend [K];
   logic [4:0]    snp_op [K];
@@ -151,7 +152,7 @@ module noc_hnf
 
   // per-slot decode
   logic          is_rs [K], is_ru [K], is_cu [K], is_ev [K], is_wb [K], is_rns [K], is_wns [K];
-  logic [25:0]   L  [K];
+  logic [LW-1:0]   L  [K];
   logic [IB-1:0] LS [K];
   logic [TW-1:0] LT [K];
   logic [2:0]    gr_cresp [K];            // ReadShared / ReadUnique: the requester's state
@@ -294,22 +295,22 @@ module noc_hnf
 
   // ---------------- dispatch: the queue head to a free slot ----------------
   pkt_t          hq;
-  logic [31:0]   hq_last;
+  addr_t         hq_last;
   logic          hq_nl2, d_ok;
   logic [KB-1:0] d_k;
   always_comb begin
     automatic logic free = 1'b0, hz = 1'b0;
     hq      = rq[rq_rp];
-    hq_last = hq.fixed ? hq.addr : hq.addr + (32'(hq.nm1) << hq.size);
-    hq_nl2  = (hq.op != OP_CREQ) && (hq_last[31:6] != hq.addr[31:6]);
+    hq_last = hq.fixed ? hq.addr : hq.addr + (ADDR_W'(hq.nm1) << hq.size);
+    hq_nl2  = (hq.op != OP_CREQ) && (hq_last[ADDR_W-1:6] != hq.addr[ADDR_W-1:6]);
     d_k = '0;
     for (int k = K - 1; k >= 0; k--) if (st[k] == H_IDLE) begin free = 1'b1; d_k = KB'(k); end
     for (int k = 0; k < K; k++)
       if (st[k] != H_IDLE)
         for (int j = 0; j < 2; j++)
           if (j == 0 || nl2[k]) begin
-            if (set_of(ln[k][j]) == set_of(hq.addr[31:6])) hz = 1'b1;
-            if (hq_nl2 && set_of(ln[k][j]) == set_of(hq_last[31:6])) hz = 1'b1;
+            if (set_of(ln[k][j]) == set_of(hq.addr[ADDR_W-1:6])) hz = 1'b1;
+            if (hq_nl2 && set_of(ln[k][j]) == set_of(hq_last[ADDR_W-1:6])) hz = 1'b1;
           end
     d_ok = (rq_cnt != 0) && free && !hz;
   end
@@ -407,8 +408,8 @@ module noc_hnf
         cur[k] <= hq;
         ni_chunk[k] <= (hq.op != OP_CREQ);
         rqr[k] <= rn_of(int'(hq.src_ep));
-        ln[k][0] <= hq.addr[31:6];
-        ln[k][1] <= hq_last[31:6];
+        ln[k][0] <= hq.addr[ADDR_W-1:6];
+        ln[k][1] <= hq_last[ADDR_W-1:6];
         nl2[k] <= hq_nl2;
         li[k] <= 1'b0;
         dirty[k] <= 1'b0; ack_got[k] <= 1'b0; rep_n[k] <= '0; wd_n[k] <= '0; mem_sent[k] <= '0;

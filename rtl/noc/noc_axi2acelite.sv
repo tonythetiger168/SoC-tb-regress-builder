@@ -24,7 +24,7 @@ module noc_axi2acelite
   input  logic            clk, rst_n,
   // ---------------- AXI4 slave port (from the VIP) ----------------
   input  logic [IDW-1:0]  s_awid,
-  input  logic [31:0]     s_awaddr,
+  input  logic [ADDR_W-1:0] s_awaddr,
   input  logic [7:0]      s_awlen,
   input  logic [2:0]      s_awsize,
   input  logic [1:0]      s_awburst,
@@ -41,7 +41,7 @@ module noc_axi2acelite
   output logic            s_bvalid,
   input  logic            s_bready,
   input  logic [IDW-1:0]  s_arid,
-  input  logic [31:0]     s_araddr,
+  input  logic [ADDR_W-1:0] s_araddr,
   input  logic [7:0]      s_arlen,
   input  logic [2:0]      s_arsize,
   input  logic [1:0]      s_arburst,
@@ -56,7 +56,7 @@ module noc_axi2acelite
   input  logic            s_rready,
   // ---------------- ACE-Lite master port (to the NoC) ----------------
   output logic [IDW-1:0]  awid,
-  output logic [31:0]     awaddr,
+  output logic [ADDR_W-1:0] awaddr,
   output logic [7:0]      awlen,
   output logic [2:0]      awsize,
   output logic [1:0]      awburst,
@@ -76,7 +76,7 @@ module noc_axi2acelite
   input  logic            bvalid,
   output logic            bready,
   output logic [IDW-1:0]  arid,
-  output logic [31:0]     araddr,
+  output logic [ADDR_W-1:0] araddr,
   output logic [7:0]      arlen,
   output logic [2:0]      arsize,
   output logic [1:0]      arburst,
@@ -99,7 +99,7 @@ module noc_axi2acelite
   // ---------------- read side ----------------
   logic [7:0]     r_cnt;                  // VIP reads since the last own one
   logic [1:0]     r_kind;                 // next own read: barrier, CleanShared, CleanInvalid, MakeInvalid
-  logic [31:0]    r_line;                 // line of the last coherent VIP read
+  logic [ADDR_W-1:0] r_line;                 // line of the last coherent VIP read
   logic           r_have;
   logic [IDW-1:0] r_oid;                  // ID of the own reads (every ID in turn)
   logic           r_own;                  // presenting an own AR
@@ -143,7 +143,7 @@ module noc_axi2acelite
         if (r_own) begin r_own <= 1'b0; r_kind <= r_kind + 1'b1; r_cnt <= '0; if (r_kind == 2'd3) r_oid <= r_oid + 1'b1; end
         else begin
           r_cnt <= r_cnt + 1'b1;
-          if (r_coh) begin r_line <= {s_araddr[31:6], 6'd0}; r_have <= 1'b1; end
+          if (r_coh) begin r_line <= {s_araddr[ADDR_W-1:6], 6'd0}; r_have <= 1'b1; end
         end
       end
       // the own AR goes out between two VIP ARs (CMOs once a coherent line is known)

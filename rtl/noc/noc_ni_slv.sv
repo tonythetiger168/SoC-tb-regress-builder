@@ -25,7 +25,7 @@ module noc_ni_slv
   input  logic        rst_n,
   // ---------------- AXI4 master port (to the slave) ----------------
   output logic [IDW-1:0] m_awid,
-  output logic [31:0] m_awaddr,
+  output addr_t       m_awaddr,
   output logic [7:0]  m_awlen,
   output logic [2:0]  m_awsize,
   output logic [1:0]  m_awburst,
@@ -41,7 +41,7 @@ module noc_ni_slv
   input  logic        m_bvalid,
   output logic        m_bready,
   output logic [IDW-1:0] m_arid,
-  output logic [31:0] m_araddr,
+  output addr_t       m_araddr,
   output logic [7:0]  m_arlen,
   output logic [2:0]  m_arsize,
   output logic [1:0]  m_arburst,

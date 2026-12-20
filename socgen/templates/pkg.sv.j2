@@ -30,13 +30,13 @@ package {{ m.name }}_pkg;
   localparam string S_KIND [NS+1] = '{ {{ m.targets|map(attribute='kind')|map('sv_str')|join(', ') }}, "default" };
 
   // ---------------- address map ----------------
-{% for mem in m.memories %}  localparam logic [31:0] {{ mem.name|upper }}_BASE = 32'h{{ '%08X'|format(mem.base) }}, {{ mem.name|upper }}_SIZE = 32'h{{ '%08X'|format(mem.size - 1) }} + 1;
+{% for mem in m.memories %}  localparam logic {{ A }} {{ mem.name|upper }}_BASE = {{ mem.base|sv_ha }}, {{ mem.name|upper }}_SIZE = {{ (mem.size - 1)|sv_ha }} + 1;
   localparam int {{ mem.name|upper }}_GRANULE_BITS = {{ mem.gbits }}, {{ mem.name|upper }}_CH_BITS = {{ mem.cbits }}, {{ mem.name|upper }}_HASH = {{ 1 if mem.hash == 'xor' else 0 }};
   localparam int {{ mem.name|upper }}_ACCESS = {{ mem.access }};   // {{ mem.kind }}{% if mem.timing %}, timing preset {{ mem.timing }}{% endif %}
 
-{% endfor %}{% for s in m.slaves %}  localparam logic [31:0] {{ s.name|upper }}_BASE = 32'h{{ '%08X'|format(s.base) }}, {{ s.name|upper }}_SIZE = 32'h{{ '%08X'|format(s.size) }};
+{% endfor %}{% for s in m.slaves %}  localparam logic {{ A }} {{ s.name|upper }}_BASE = {{ s.base|sv_ha }}, {{ s.name|upper }}_SIZE = {{ s.size|sv_ha }};
 {% endfor %}
-  localparam logic [31:0] S_BASE [NS] = '{ {{ m.targets|map(attribute='base')|map('sv_h32')|join(', ') }} };
+  localparam logic {{ A }} S_BASE [NS] = '{ {{ m.targets|map(attribute='base')|map('sv_ha')|join(', ') }} };
   localparam int S_ACCESS [NS] = '{ {{ m.targets|map(attribute='access')|join(', ') }} };
   // 1: an RTL DRAM model serves the port (memories[].model != vip), it takes its own time
   // set by tb_top once every RTL DRAM channel has finished its power-up / MRS / ZQ
@@ -45,31 +45,31 @@ package {{ m.name }}_pkg;
   localparam bit S_DRAM [NS] = '{ {% for t in m.targets %}1'b{{ 1 if t.kind == 'channel' and t.model != 'vip' else 0 }}{{ ', ' if not loop.last }}{% endfor %} };
 {% for mem in m.memories %}
   // {{ mem.name }}: channel = off[{{ mem.gbits + mem.cbits - 1 }}:{{ mem.gbits }}]{% if mem.hash == 'xor' %} ^ off[{{ mem.gbits + 2*mem.cbits - 1 }}:{{ mem.gbits + mem.cbits }}]{% endif %}, off = a - {{ mem.name|upper }}_BASE
-  function automatic int {{ m.prefix }}_{{ mem.name }}_channel(logic [31:0] a);
-    logic [31:0] off = a - {{ mem.name|upper }}_BASE;
+  function automatic int {{ m.prefix }}_{{ mem.name }}_channel(logic {{ A }} a);
+    logic {{ A }} off = a - {{ mem.name|upper }}_BASE;
     logic [{{ mem.cbits - 1 }}:0] c = off[{{ mem.gbits + mem.cbits - 1 }}:{{ mem.gbits }}]{% if mem.hash == 'xor' %} ^ off[{{ mem.gbits + 2*mem.cbits - 1 }}:{{ mem.gbits + mem.cbits }}]{% endif %};
     return int'(c);
   endfunction
   // channel-local address: the offset with the channel-select bits removed
-  function automatic logic [31:0] {{ m.prefix }}_{{ mem.name }}_local(logic [31:0] a);
-    logic [31:0] off = a - {{ mem.name|upper }}_BASE;
-    return ((off >> {{ mem.gbits + mem.cbits }}) << {{ mem.gbits }}) | (off & 32'h{{ '%08X'|format(mem.granule - 1) }});
+  function automatic logic {{ A }} {{ m.prefix }}_{{ mem.name }}_local(logic {{ A }} a);
+    logic {{ A }} off = a - {{ mem.name|upper }}_BASE;
+    return ((off >> {{ mem.gbits + mem.cbits }}) << {{ mem.gbits }}) | (off & {{ (mem.granule - 1)|sv_ha }});
   endfunction
-{% endfor %}{% if m.memories|length == 1 %}{% set mem = m.memories[0] %}  function automatic int dram_channel(logic [31:0] a); return {{ m.prefix }}_{{ mem.name }}_channel(a); endfunction
-  function automatic logic [31:0] dram_local(logic [31:0] a); return {{ m.prefix }}_{{ mem.name }}_local(a); endfunction
-{% if mem.name != 'dram' %}  function automatic int {{ m.prefix }}_dram_channel(logic [31:0] a); return {{ m.prefix }}_{{ mem.name }}_channel(a); endfunction
-  function automatic logic [31:0] {{ m.prefix }}_dram_local(logic [31:0] a); return {{ m.prefix }}_{{ mem.name }}_local(a); endfunction
+{% endfor %}{% if m.memories|length == 1 %}{% set mem = m.memories[0] %}  function automatic int dram_channel(logic {{ A }} a); return {{ m.prefix }}_{{ mem.name }}_channel(a); endfunction
+  function automatic logic {{ A }} dram_local(logic {{ A }} a); return {{ m.prefix }}_{{ mem.name }}_local(a); endfunction
+{% if mem.name != 'dram' %}  function automatic int {{ m.prefix }}_dram_channel(logic {{ A }} a); return {{ m.prefix }}_{{ mem.name }}_channel(a); endfunction
+  function automatic logic {{ A }} {{ m.prefix }}_dram_local(logic {{ A }} a); return {{ m.prefix }}_{{ mem.name }}_local(a); endfunction
 {% endif %}{% endif %}
   // address -> NoC slave port (S_DEF on a miss)
-  function automatic int {{ m.prefix }}_decode(logic [31:0] a);
-{% for mem in m.memories %}    if (a >= {{ mem.name|upper }}_BASE && a - {{ mem.name|upper }}_BASE < 33'({{ mem.name|upper }}_SIZE))
+  function automatic int {{ m.prefix }}_decode(logic {{ A }} a);
+{% for mem in m.memories %}    if (a >= {{ mem.name|upper }}_BASE && a - {{ mem.name|upper }}_BASE < {{ AW + 1 }}'({{ mem.name|upper }}_SIZE))
       return S_{{ mem.name|upper }}_FIRST + {{ m.prefix }}_{{ mem.name }}_channel(a);
 {% endfor %}{% for s in m.slaves %}    if (a >= {{ s.name|upper }}_BASE && a - {{ s.name|upper }}_BASE < {{ s.name|upper }}_SIZE) return S_{{ s.name|upper }};
 {% endfor %}    return S_DEF;
   endfunction
 
 {% if m.apb %}  // ---------------- APB slots ({{ m.apb.name }}) ----------------
-  localparam logic [31:0] APB_BASE = 32'h{{ '%08X'|format(m.apb.base) }};
+  localparam logic {{ A }} APB_BASE = {{ m.apb.base|sv_ha }};
   localparam int APB_SLOT_BITS = {{ apb_slot_bits }};          // PADDR[{{ 11 + apb_slot_bits }}:12]
   localparam int APB_NSLOTS = {{ apb_nslots }};            // slots in the window
 {% for s in m.apb.slots %}  localparam int APB_SLOT_{{ s.name|upper }} = {{ s.slot }};   // 0x{{ '%08X'|format(s.base) }} {{ s.kind }} {{ s.ip or s.regs or 'apb vip' }}
@@ -78,11 +78,11 @@ package {{ m.name }}_pkg;
   localparam string APB_SLOT_NAME [APB_NMAPPED] = '{ {{ m.apb.slots|map(attribute='name')|map('sv_str')|join(', ') }} };
   // ID register value per mapped slot (0: no ID register)
   localparam logic [31:0] APB_SLOT_ID [APB_NMAPPED] = '{ {{ slot_ids|map('sv_h32')|join(', ') }} };
-  function automatic int apb_slot_of(logic [31:0] a);
+  function automatic int apb_slot_of(logic {{ A }} a);
     return int'((a - APB_BASE) >> 12);
   endfunction
   // mapped-slot index of an address in the APB window, -1 when the slot is empty
-  function automatic int apb_mapped_of(logic [31:0] a);
+  function automatic int apb_mapped_of(logic {{ A }} a);
     int sl = apb_slot_of(a);
     foreach (APB_MAPPED_SLOT[i]) if (APB_MAPPED_SLOT[i] == sl) return i;
     return -1;
@@ -137,10 +137,10 @@ package {{ m.name }}_pkg;
   localparam int M_BW_MBPS [NM] = '{ {{ m.masters|map(attribute='traffic')|map(attribute='bandwidth')|join(', ') }} };
 
   // one address per (master, slave port) inside that master's private slice
-  localparam logic [31:0] PATH_ADDR [NM][NS] = '{
-{% for x in m.masters %}    '{ {{ x.path_addr|map('sv_h32')|join(', ') }} }{{ ',' if not loop.last }}
+  localparam logic {{ A }} PATH_ADDR [NM][NS] = '{
+{% for x in m.masters %}    '{ {{ x.path_addr|map('sv_ha')|join(', ') }} }{{ ',' if not loop.last }}
 {% endfor %}  };
   localparam bit HAS_UNMAPPED = {{ 1 if unmapped is not none else 0 }};
-  localparam logic [31:0] UNMAPPED_ADDR = 32'h{{ '%08X'|format(unmapped or 0) }};
+  localparam logic {{ A }} UNMAPPED_ADDR = {{ (unmapped or 0)|sv_ha }};
 endpackage
 `endif

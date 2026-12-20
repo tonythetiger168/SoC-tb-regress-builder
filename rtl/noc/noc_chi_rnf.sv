@@ -39,7 +39,7 @@ module noc_chi_rnf
   input  logic           rst_n,
   // ---------------- AXI4 slave port ----------------
   input  logic [IDW-1:0] s_awid,
-  input  logic [31:0]    s_awaddr,
+  input  logic [ADDR_W-1:0] s_awaddr,
   input  logic [7:0]     s_awlen,
   input  logic [2:0]     s_awsize,
   input  logic [1:0]     s_awburst,
@@ -56,7 +56,7 @@ module noc_chi_rnf
   output logic           s_bvalid,
   input  logic           s_bready,
   input  logic [IDW-1:0] s_arid,
-  input  logic [31:0]    s_araddr,
+  input  logic [ADDR_W-1:0] s_araddr,
   input  logic [7:0]     s_arlen,
   input  logic [2:0]     s_arsize,
   input  logic [1:0]     s_arburst,
@@ -87,7 +87,7 @@ module noc_chi_rnf
   input  chi_snp_t       rxsnp_flit
 );
   localparam int IB = $clog2(NL);
-  localparam int TW = 26 - IB;
+  localparam int TW = ADDR_W - 6 - IB;
   typedef enum logic [1:0] { CS_I = 2'd0, CS_SC = 2'd1, CS_UC = 2'd2, CS_UD = 2'd3 } cst_e;
 
   // ---------------- cache ----------------
@@ -142,7 +142,7 @@ module noc_chi_rnf
   wk_e  wk;
   logic           b_wr, last_rd;
   logic [IDW-1:0] b_id;
-  logic [31:0]    b_addr;
+  addr_t          b_addr;
   logic [7:0]     b_len, b_i;
   logic [2:0]     b_size;
   logic [1:0]     b_burst;
@@ -159,10 +159,10 @@ module noc_chi_rnf
   logic [31:0]    ns_be;
   logic [2:0]     wb_resp;
 
-  function automatic logic [31:0] beat_addr(int unsigned i);
-    logic [31:0] nb = 32'd1 << b_size;
-    logic [31:0] tot = nb * (32'(b_len) + 1);
-    logic [31:0] r;
+  function automatic addr_t beat_addr(int unsigned i);
+    addr_t nb = ADDR_W'(1) << b_size;
+    addr_t tot = nb * (ADDR_W'(b_len) + 1);
+    addr_t r;
     // one return at the end: Verilator 5.052 loses the line coverage of
     // case arms that return directly
     case (b_burst)
@@ -173,9 +173,9 @@ module noc_chi_rnf
     return r;
   endfunction
 
-  wire [31:0]   a    = beat_addr(b_i);
+  wire addr_t   a    = beat_addr(b_i);
   wire [IB-1:0] idx  = a[6 +: IB];
-  wire [TW-1:0] tg   = a[31:6+IB];
+  wire [TW-1:0] tg   = a[ADDR_W-1:6+IB];
   wire          hit  = cs[idx] != CS_I && ctag[idx] == tg;
   wire          cach = cacheable(a);
   wire          lastb = (b_i == b_len);
@@ -221,7 +221,7 @@ module noc_chi_rnf
         else if (hit && b_wr) begin
           push_req     = room_req;
           p_req.opcode = REQ_CLEANUNIQUE;
-          p_req.addr   = {a[31:6], 6'd0};
+          p_req.addr   = {a[ADDR_W-1:6], 6'd0};
         end else if (!hit) begin
           push_req     = room_req;
           p_req.size   = 3'd6;
@@ -230,7 +230,7 @@ module noc_chi_rnf
             p_req.addr   = {ctag[idx], idx, 6'd0};
           end else begin
             p_req.opcode = b_wr ? REQ_READUNIQUE : REQ_READSHARED;
-            p_req.addr   = {a[31:6], 6'd0};
+            p_req.addr   = {a[ADDR_W-1:6], 6'd0};
           end
         end
       end
@@ -246,7 +246,7 @@ module noc_chi_rnf
   logic          p_hdat, p_fdat, p_rsp1;    // its plan: data to the home, CompData forwarded, a RSP
   assign sn   = snq[rsnq];
   assign si   = sn.addr[6 +: IB];
-  assign sh   = cs[si] != CS_I && ctag[si] == sn.addr[31:6+IB];
+  assign sh   = cs[si] != CS_I && ctag[si] == sn.addr[ADDR_W-1:6+IB];
   assign sud  = sh && cs[si] == CS_UD;
   assign sfwd = sn.opcode == SNP_SHAREDFWD || sn.opcode == SNP_UNIQUEFWD;
   // forwarded snoop on a line we hold: CompData to the requester; the home

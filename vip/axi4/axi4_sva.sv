@@ -17,11 +17,11 @@ module axi4_sva #(parameter string NAME = "axi4") (axi4_if vif);
   wire clk = vif.aclk;
   wire rst_n = vif.aresetn;
 
-  function automatic bit crosses_4k(logic [31:0] a, logic [7:0] len, logic [2:0] size, logic [1:0] burst);
-    logic [31:0] last;
+  function automatic bit crosses_4k(logic [`AXI4_AW-1:0] a, logic [7:0] len, logic [2:0] size, logic [1:0] burst);
+    logic [`AXI4_AW-1:0] last;
     if (burst != 2'b01) return 0;
-    last = (a & ~((32'd1 << size) - 1)) + ((32'(len)) << size);
-    return a[31:12] != last[31:12];
+    last = (a & ~(((`AXI4_AW)'(1) << size) - 1)) + (((`AXI4_AW)'(len)) << size);
+    return a[`AXI4_AW-1:12] != last[`AXI4_AW-1:12];
   endfunction
 
   // ---- AW channel ----

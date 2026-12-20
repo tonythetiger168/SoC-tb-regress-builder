@@ -12,7 +12,8 @@
 //    two-cycle AHB ERROR response.
 // ============================================================================
 module noc_ahb2axi #(
-  parameter int IDW = 4
+  parameter int IDW = 4,
+  parameter int AW  = 32                  // AXI address width (the 32-bit side keeps addr[31:0])
 )(
   input  logic           clk,
   input  logic           rst_n,
@@ -31,7 +32,7 @@ module noc_ahb2axi #(
   output logic           hresp,
   // AXI4 master
   output logic [IDW-1:0] m_awid,
-  output logic [31:0]    m_awaddr,
+  output logic [AW-1:0]  m_awaddr,
   output logic [7:0]     m_awlen,
   output logic [2:0]     m_awsize,
   output logic [1:0]     m_awburst,
@@ -48,7 +49,7 @@ module noc_ahb2axi #(
   input  logic           m_bvalid,
   output logic           m_bready,
   output logic [IDW-1:0] m_arid,
-  output logic [31:0]    m_araddr,
+  output logic [AW-1:0]  m_araddr,
   output logic [7:0]     m_arlen,
   output logic [2:0]     m_arsize,
   output logic [1:0]     m_arburst,
@@ -129,7 +130,7 @@ module noc_ahb2axi #(
     hresp     = (st == ERR1) || (st == IDLE && err_q);
     hrdata    = rdata_q;
     m_awid    = '0;
-    m_awaddr  = addr_q;
+    m_awaddr  = AW'(addr_q);
     m_awlen   = 8'd0;
     m_awsize  = size_q;
     m_awburst = 2'b01;
@@ -141,7 +142,7 @@ module noc_ahb2axi #(
     m_wvalid  = (st == WR) && !w_ok;
     m_bready  = (st == WB);
     m_arid    = '0;
-    m_araddr  = addr_q;
+    m_araddr  = AW'(addr_q);
     m_arlen   = 8'd0;
     m_arsize  = size_q;
     m_arburst = 2'b01;

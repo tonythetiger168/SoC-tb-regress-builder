@@ -15,7 +15,7 @@ mesh, 32 LPDDR5 ports) and `specs/mini_soc.yaml` (small, for CI).
 | `socgen` | yes | schema version, `1` |
 | `soc` | yes | `name` (SV identifier, also the output directory), `prefix` (function prefix, default `name`), `desc` |
 | `clock` | no | `name` (default `aclk`), `period_ns` (default 2.0, at least 2: the VIPs drive 1 ns after the edge) |
-| `bus` | no | `addr_width` (32), `data_width` (32), `id_width` (4). The bundled VIPs are 32/32. |
+| `bus` | no | `addr_width` (32; 32..52), `data_width` (32), `id_width` (4). Above 32 bits (e.g. 48 for a Sv48 platform): `noc.model: mesh`, masters AXI4 / ACE-Lite / CHI, APB / AHB-Lite / AXI4-Lite slaves and the APB window below 4 GiB, VIP memories (no RTL DRAM / RTL masters / IOMMU); the AXI4 VIP gets `+define+AXI4_AW=<n>`. Example: `specs/chi_mesh_wide_soc.yaml`. |
 | `noc` | yes | interconnect, see below |
 | `traffic` | no | named traffic profiles masters refer to |
 | `masters` | yes | AXI masters |

@@ -19,7 +19,7 @@ endclass
 
 // helpers to build and run bursts from a test or virtual sequence
 class axi4_api;
-  static function axi4_item make(bit write, bit [31:0] addr, int unsigned beats = 1,
+  static function axi4_item make(bit write, axi4_addr_t addr, int unsigned beats = 1,
                                  bit [2:0] size = 2, axi4_burst_e burst = AXI4_INCR,
                                  bit [7:0] id = 0);
     axi4_item t = axi4_item::type_id::create("t");
@@ -38,7 +38,7 @@ class axi4_api;
     s.start(sqr);
   endtask
 
-  static task write32(axi4_sequencer sqr, bit [31:0] addr, bit [31:0] data,
+  static task write32(axi4_sequencer sqr, axi4_addr_t addr, bit [31:0] data,
                       output axi4_resp_e resp, input bit [3:0] strb = 4'hF, input bit [7:0] id = 0);
     axi4_item t = make(1, addr, 1, 2, AXI4_INCR, id);
     t.data[0] = data;
@@ -47,7 +47,7 @@ class axi4_api;
     resp = t.resp[0];
   endtask
 
-  static task read32(axi4_sequencer sqr, bit [31:0] addr, output bit [31:0] data,
+  static task read32(axi4_sequencer sqr, axi4_addr_t addr, output bit [31:0] data,
                      output axi4_resp_e resp, input bit [7:0] id = 0);
     axi4_item t = make(0, addr, 1, 2, AXI4_INCR, id);
     run(sqr, t);
@@ -61,7 +61,7 @@ class axi4_random_seq extends uvm_sequence #(axi4_item);
   `uvm_object_utils(axi4_random_seq)
 
   int unsigned n_items   = 20;
-  bit [31:0]   lo        = 32'h0, hi = 32'hFFF;
+  axi4_addr_t  lo        = 'h0, hi = 'hFFF;
   int unsigned max_beats = 16;
   bit [2:0]    max_size  = 2;
   bit          allow_fixed = 1, allow_wrap = 1, allow_narrow = 1, allow_partial_strb = 1;
@@ -79,7 +79,7 @@ class axi4_random_seq extends uvm_sequence #(axi4_item);
     int unsigned beats, nb, kind;
     bit [2:0] size;
     axi4_burst_e burst;
-    bit [31:0] a, span;
+    axi4_addr_t a, span;
     for (int tries = 0; tries < 100; tries++) begin
       size = allow_narrow ? 3'($urandom_range(max_size, 0)) : max_size;
       nb = 1 << size;
@@ -97,16 +97,16 @@ class axi4_random_seq extends uvm_sequence #(axi4_item);
       span = (burst == AXI4_FIXED) ? nb : beats * nb;
       if (hi - lo + 1 < span) continue;
       a = lo + $urandom_range(hi - lo + 1 - span, 0);
-      a = a & ~(32'(nb) - 1);                        // aligned start
+      a = a & ~(axi4_addr_t'(nb) - 1);                        // aligned start
       if (burst == AXI4_INCR && allow_narrow && $urandom_range(7, 0) == 0)
         a = a + $urandom_range(nb - 1, 0);           // occasional unaligned INCR start
       if (a < lo) continue;
       t = axi4_api::make($urandom_range(99, 0) < wr_pct, a, beats, size, burst,
                          8'($urandom_range((1 << id_width) - 1, 0)));
-      if (burst == AXI4_INCR && (t.last_addr() > hi || t.last_addr()[31:12] != a[31:12])) continue;
+      if (burst == AXI4_INCR && (t.last_addr() > hi || t.last_addr()[`AXI4_AW-1:12] != a[`AXI4_AW-1:12])) continue;
       if (burst == AXI4_WRAP) begin
-        bit [31:0] wsize = beats * nb;
-        bit [31:0] wbase = a & ~(wsize - 1);
+        axi4_addr_t wsize = beats * nb;
+        axi4_addr_t wbase = a & ~(wsize - 1);
         if (wbase < lo || wbase + wsize - 1 > hi) continue;
       end
       if (t.write && allow_partial_strb)

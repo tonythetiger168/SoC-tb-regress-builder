@@ -558,3 +558,50 @@ class DramModel(unittest.TestCase):
         for f in ("rtl/ip/ddr4_jedec_ctrl.sv", "rtl/ip/ddr4_dev_model.sv", "rtl/ip/AXI_Async_Bridge_top.sv",
                   "rtl/ip/axi_async_fifo.sv", "vip/dram/soc_ddr4_chan.sv"):
             self.assertIn(f, fl)
+
+
+class Wide(unittest.TestCase):
+    """bus.addr_width > 32: 48-bit physical map on the generated mesh"""
+
+    def bad(self, mutate, msg):
+        r = raw("chi_mesh_wide_soc.yaml")
+        mutate(r)
+        with self.assertRaisesRegex(SpecError, msg):
+            spec.elaborate(r)
+
+    def test_elaborate(self):
+        m = spec.load(os.path.join(SOCGEN, "specs", "chi_mesh_wide_soc.yaml"))
+        self.assertEqual(m.addr_width, 48)
+        self.assertEqual(m.chi.base, 0x10_0000_0000)
+        for x in m.masters:
+            for t, a in zip(m.targets, x.path_addr):
+                self.assertEqual(spec.decode(m, a), t.index, f"{x.name} -> {t.name}")
+
+    def test_range(self):
+        self.bad(lambda r: r["bus"].update(addr_width=56), "bus.addr_width: 32..52")
+        self.bad(lambda r: r["bus"].update(addr_width=36) or r["memories"][0].update(base=0x20_0000_0000),
+                 "above the 36-bit address space")
+
+    def test_32bit_master(self):
+        self.bad(lambda r: r["masters"][3].update(protocol="ahb"), "AHB-Lite masters have 32-bit addresses")
+
+    def test_32bit_slave_below_4g(self):
+        self.bad(lambda r: r["slaves"][2].update(base=0x1_2002_0000), "apb_ram: APB ports have 32-bit addresses")
+
+    def test_needs_mesh(self):
+        self.bad(lambda r: r["noc"].update(model="behavioral"), "needs noc.model: mesh")
+
+    def test_generated(self):
+        m = spec.load(os.path.join(SOCGEN, "specs", "chi_mesh_wide_soc.yaml"))
+        import nocgen
+        pkg = nocgen.cfg_pkg(m)
+        self.assertIn("localparam int ADDR_W = 48;", pkg)
+        rtl = nocgen.noc_module(m)
+        self.assertIn("logic [47:0] dma_awaddr", rtl)
+        self.assertIn("axi2apb_bridge #(.IDW(ID_WIDTH), .AW(ADDR_W))", rtl)
+
+    def test_32bit_unchanged(self):
+        m = spec.load(os.path.join(SOCGEN, "specs", "chi_mesh_soc.yaml"))
+        import nocgen
+        self.assertIn("localparam int ADDR_W = 32;", nocgen.cfg_pkg(m))
+        self.assertNotIn(".AW(", nocgen.noc_module(m))

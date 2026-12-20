@@ -7,7 +7,7 @@ class axi4_item extends uvm_sequence_item;
 
   rand bit          write;
   rand bit [7:0]    id;
-  rand bit [31:0]   addr;
+  rand axi4_addr_t  addr;
   rand bit [7:0]    len;        // AxLEN: beats - 1
   rand bit [2:0]    size;       // AxSIZE: bytes per beat = 1 << size
   rand axi4_burst_e burst;
@@ -43,15 +43,15 @@ class axi4_item extends uvm_sequence_item;
   endfunction
 
   // AXI4 A3.4.1 beat address
-  static function bit [31:0] beat_addr_of(bit [31:0] addr, bit [7:0] len, bit [2:0] size,
-                                          axi4_burst_e burst, int unsigned i);
-    bit [31:0] nb = 32'd1 << size;
-    bit [31:0] aligned = addr & ~(nb - 1);
-    bit [31:0] wsize, wbase;
+  static function axi4_addr_t beat_addr_of(axi4_addr_t addr, bit [7:0] len, bit [2:0] size,
+                                           axi4_burst_e burst, int unsigned i);
+    axi4_addr_t nb = axi4_addr_t'(1) << size;
+    axi4_addr_t aligned = addr & ~(nb - 1);
+    axi4_addr_t wsize, wbase;
     case (burst)
       AXI4_FIXED: return addr;
       AXI4_WRAP: begin
-        wsize = nb * (32'(len) + 1);
+        wsize = nb * (axi4_addr_t'(len) + 1);
         wbase = addr & ~(wsize - 1);
         return wbase + ((aligned - wbase + i * nb) % wsize);
       end
@@ -59,12 +59,12 @@ class axi4_item extends uvm_sequence_item;
     endcase
   endfunction
 
-  function bit [31:0] beat_addr(int unsigned i);
+  function axi4_addr_t beat_addr(int unsigned i);
     return beat_addr_of(addr, len, size, burst, i);
   endfunction
 
   // byte lanes (of a 32-bit bus) a beat at address a with this size covers
-  static function bit [3:0] lanes_of(bit [31:0] a, bit [2:0] size);
+  static function bit [3:0] lanes_of(axi4_addr_t a, bit [2:0] size);
     int unsigned nb = 1 << size;
     int unsigned lo = a % 4;
     int unsigned hi = (a & ~(nb - 1)) % 4 + nb - 1;
@@ -78,8 +78,8 @@ class axi4_item extends uvm_sequence_item;
   endfunction
 
   // last byte address of an INCR burst (4 KB crossing checks)
-  function bit [31:0] last_addr();
-    return beat_addr(len) | ((32'd1 << size) - 1);
+  function axi4_addr_t last_addr();
+    return beat_addr(len) | ((axi4_addr_t'(1) << size) - 1);
   endfunction
 
   function axi4_resp_e worst_resp();

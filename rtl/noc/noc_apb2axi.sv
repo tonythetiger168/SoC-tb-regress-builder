@@ -10,7 +10,8 @@
 //    DECERR set PSLVERR.
 // ============================================================================
 module noc_apb2axi #(
-  parameter int IDW = 4
+  parameter int IDW = 4,
+  parameter int AW  = 32                  // AXI address width (the 32-bit side keeps addr[31:0])
 )(
   input  logic           clk,
   input  logic           rst_n,
@@ -27,7 +28,7 @@ module noc_apb2axi #(
   output logic           pslverr,
   // AXI4 master
   output logic [IDW-1:0] m_awid,
-  output logic [31:0]    m_awaddr,
+  output logic [AW-1:0]  m_awaddr,
   output logic [7:0]     m_awlen,
   output logic [2:0]     m_awsize,
   output logic [1:0]     m_awburst,
@@ -44,7 +45,7 @@ module noc_apb2axi #(
   input  logic           m_bvalid,
   output logic           m_bready,
   output logic [IDW-1:0] m_arid,
-  output logic [31:0]    m_araddr,
+  output logic [AW-1:0]  m_araddr,
   output logic [7:0]     m_arlen,
   output logic [2:0]     m_arsize,
   output logic [1:0]     m_arburst,
@@ -89,7 +90,7 @@ module noc_apb2axi #(
     pslverr   = (st == DONE) && err_q;
     prdata    = rdata_q;
     m_awid    = '0;
-    m_awaddr  = paddr;
+    m_awaddr  = AW'(paddr);
     m_awlen   = 8'd0;
     m_awsize  = 3'd2;
     m_awburst = 2'b01;
@@ -101,7 +102,7 @@ module noc_apb2axi #(
     m_wvalid  = (st == WR) && !w_ok;
     m_bready  = (st == WB);
     m_arid    = '0;
-    m_araddr  = paddr;
+    m_araddr  = AW'(paddr);
     m_arlen   = 8'd0;
     m_arsize  = 3'd2;
     m_arburst = 2'b01;
