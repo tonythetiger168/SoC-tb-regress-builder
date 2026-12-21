@@ -43,6 +43,7 @@ package {{ m.name }}_ral_pkg;
       {{ r.name }}.build();
       default_map.add_reg({{ r.name }}, 'h{{ '%03X'|format(r.offset) }}, "{{ 'RW' if r.access in ('RW','W1C') else r.access }}");
 {% if not r.testable %}      uvm_resource_db#(bit)::set({"REG::", {{ r.name }}.get_full_name()}, "NO_REG_TESTS", 1, this);
+{% endif %}{% if r.testable and r.get('no_rw_test') %}      uvm_resource_db#(bit)::set({"REG::", {{ r.name }}.get_full_name()}, "NO_REG_ACCESS_TEST", 1, this);   // writes have side effects
 {% endif %}{% endfor %}      lock_model();
     endfunction
   endclass

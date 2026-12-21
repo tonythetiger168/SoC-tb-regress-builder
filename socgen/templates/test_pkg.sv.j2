@@ -210,6 +210,7 @@ package {{ m.name }}_test_pkg;
         uvm_reg_field f[$];
         bit rw = 1;
         if (uvm_resource_db#(bit)::get_by_name({"REG::", regs[i].get_full_name()}, "NO_REG_TESTS", 0) != null) continue;
+        if (uvm_resource_db#(bit)::get_by_name({"REG::", regs[i].get_full_name()}, "NO_REG_ACCESS_TEST", 0) != null) continue;
         regs[i].get_fields(f);
         foreach (f[j]) if (f[j].get_access() != "RW") rw = 0;
         if (!rw) continue;
@@ -227,7 +228,86 @@ package {{ m.name }}_test_pkg;
     endtask
   endclass
 
-  // ==========================================================================
+{% if m.plic %}  // ==========================================================================
+  // {{ m.name }}_irq_test -- every peripheral interrupt through {{ m.plic.name }} to the
+  // CPU ports: for each mapped slot with an irq output, source = slot + 1 and
+  // context c = k % IRQC_NCTX (k-th source): priority 1, enable only it in c,
+  // threshold 0, drain a pending left by the tb_top routing check, then drive
+  // the peripheral's irq (soc_if override) and check that exactly eip[c] rises,
+  // the claim of c returns the source, eip drops, and after the source drops and
+  // is completed nothing stays pending. Accesses go through the RAL master
+  // {{ m.ral_master }} over the NoC.
+  class {{ m.name }}_irq_test extends {{ m.name }}_base_test;
+    `uvm_component_utils({{ m.name }}_irq_test)
+    virtual {{ m.name }}_soc_if soc_vif;
+    int n_checked;
+    function new(string name, uvm_component parent);
+      super.new(name, parent);
+    endfunction
+    function void build_phase(uvm_phase phase);
+      super.build_phase(phase);
+      if (!uvm_config_db#(virtual {{ m.name }}_soc_if)::get(this, "", "soc_vif", soc_vif))
+        `uvm_fatal("IRQ", "soc_vif not set")
+    endfunction
+    task w32(logic [31:0] a, bit [31:0] d);
+      axi4_resp_e r;
+      axi4_api::write32(env.m_agent[M_{{ m.ral_master|upper }}].sqr, a, d, r);
+      if (r != AXI4_OKAY) `uvm_error("IRQ", $sformatf("write %08h: %s", a, r.name()))
+    endtask
+    task r32(logic [31:0] a, output bit [31:0] d);
+      axi4_resp_e r;
+      axi4_api::read32(env.m_agent[M_{{ m.ral_master|upper }}].sqr, a, d, r);
+      if (r != AXI4_OKAY) `uvm_error("IRQ", $sformatf("read %08h: %s", a, r.name()))
+    endtask
+    function bit [31:0] eip();
+      return 32'(soc_vif.{{ m.plic.name }}_{{ m.plic.rtl.irq_out }});
+    endfunction
+    task settle();
+      repeat (4) @(posedge soc_vif.clk);
+    endtask
+    task body();
+      bit [31:0] d;
+      wait (soc_vif.route_done);                   // tb_top's routing check forces the same irqs
+      for (int k = 0; k < NIRQ_SRC; k++) begin
+        int src = IRQ_SRC[k], ctx = k % IRQC_NCTX, mi = IRQ_MAPPED[k];
+        logic [31:0] en  = IRQC_BASE + 32'h2000 + 32'h80 * ctx + 4 * (src / 32);
+        logic [31:0] thr = IRQC_BASE + 32'h20_0000 + 32'h1000 * ctx;
+        w32(IRQC_BASE + 4 * src, 1);                 // priority 1
+        w32(thr, 0);
+        w32(en, 32'(1) << (src % 32));
+        r32(thr + 4, d);                             // drain a pending bit left by the routing check
+        if (d != 0) begin
+          if (d != src) `uvm_error("IRQ", $sformatf("%s: claim before the interrupt = %0d, expected 0 or %0d", IRQ_NAME[k], d, src))
+          w32(thr + 4, d);
+        end
+        settle();
+        if (eip() != 0) `uvm_error("IRQ", $sformatf("%s: eip = 'b%b before the interrupt", IRQ_NAME[k], eip()))
+        soc_vif.irq_value[mi] = 1'b1; soc_vif.irq_force[mi] = 1'b1;
+        settle();
+        if (soc_vif.apb_irq[mi] !== 1'b1) `uvm_error("IRQ", $sformatf("%s: apb_irq[%0d] did not follow", IRQ_NAME[k], mi))
+        if (eip() != 32'(1) << ctx)
+          `uvm_error("IRQ", $sformatf("%s (source %0d): eip = 'b%b, expected only context %0d", IRQ_NAME[k], src, eip(), ctx))
+        r32(thr + 4, d);                             // claim
+        if (d != src) `uvm_error("IRQ", $sformatf("%s: claim = %0d, expected %0d", IRQ_NAME[k], d, src))
+        settle();
+        if (eip() != 0) `uvm_error("IRQ", $sformatf("%s: eip = 'b%b after the claim", IRQ_NAME[k], eip()))
+        soc_vif.irq_value[mi] = 1'b0;
+        settle();
+        w32(thr + 4, src);                           // complete
+        settle();
+        r32(thr + 4, d);
+        if (d != 0) `uvm_error("IRQ", $sformatf("%s: claim after complete = %0d, expected 0", IRQ_NAME[k], d))
+        soc_vif.irq_force[mi] = 1'b0;
+        w32(en, 0);
+        w32(IRQC_BASE + 4 * src, 0);
+        n_checked++;
+      end
+      `uvm_info("IRQ", $sformatf("%0d peripheral interrupts reach %s sources and the right context output", n_checked, "{{ m.plic.name }}"), UVM_LOW)
+      $display("IRQ_PASS sources=%0d", n_checked);
+    endtask
+  endclass
+
+{% endif %}  // ==========================================================================
   class {{ m.name }}_path_latency_test extends {{ m.name }}_base_test;
     `uvm_component_utils({{ m.name }}_path_latency_test)
     function new(string name, uvm_component parent);

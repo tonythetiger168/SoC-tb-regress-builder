@@ -21,7 +21,7 @@ NoC: mesh 2x2, XY routing, one way = 2*1 + (hops+1)*1 + hops*1 cycles, clock 2.0
 | 2 | 0x10002000 | ext | APB VIP | - |
 | 3 | 0x10003000 | iommu0_regs | register_blocks.iommu | 0x494F0100 |
 
-open-ip-portfolio commit `35cc545ed27330e451ea432d76f94e2dc4db8c47`.
+open-ip-portfolio commit `150ab012d3b0481f65029ee7ca7454202e09ad55`.
 
 ## Placement
 

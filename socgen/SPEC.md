@@ -21,7 +21,8 @@ mesh, 32 LPDDR5 ports) and `specs/mini_soc.yaml` (small, for CI).
 | `masters` | yes | AXI masters |
 | `iommus` | no | IOMMUs in front of masters |
 | `memories` | no | interleaved memories, one NoC slave port per channel |
-| `slaves` | no | other slave ports: `memory`, `apb_bridge`, `vip` |
+| `slaves` | no | other slave ports: `memory`, `apb_bridge`, `vip`, `rtl`, `periph` |
+| `rtl_root` | no | directory (relative to the spec file) that the project-RTL paths of `rtl` blocks, `pins_vip.files` and `regress.test_pkgs` are relative to; socgen copies those files into `out/<soc>/rtl/ext/` (tests into `out/<soc>/tb/`) so the output is self-contained. Without it the paths are relative to this repository |
 | `register_blocks` | no | register tables for blocks without open-ip RTL |
 | `chiplet` | no | two dies joined by UCIe (`noc.model: mesh`), see below |
 | `chi` | no | CHI coherence: home node and coherent memory (`noc.model: mesh`), see below |
@@ -73,8 +74,22 @@ bench and suite sit next to the behavioural one for a latency comparison.
 | `qos.class` | `nrt` | `rt` (real-time, deadline), `nrt` (throughput), `be` (best effort) |
 | `qos.priority` | 0 | 0..15; higher wins slave-port arbitration in the behavioural NoC |
 | `qos.latency_target` | | read latency budget in cycles; the report flags any path from this master whose worst percentile is over it |
-| `kind` | `vip` | `vip`: AXI master agent drives the port; `rtl`: an IP master (port left to the DUT) |
+| `kind` | `vip` | `vip`: AXI master agent drives the port; `rtl`: an IP master (port left to the DUT); `periph`: the AXI4 manager port of an `ip` / `rtl` APB peripheral (a DMA engine), see below |
+| `periph`, `prefix` | | `kind: periph` only: the peripheral (by name) and the prefix of its manager pins (default `m_`) |
 | `protocol` | `axi4` | protocol of the master port: `axi4`, `axi4lite`, `ahb` (AHB-Lite), `chi` (CHI RN-F, needs the `chi` section), `ace_lite` (ACE-Lite, IO coherent: AXI4 + AxSNOOP / AxDOMAIN / AxBAR). Others than `axi4` need `noc.model: mesh`; the bench drives them from the AXI4 VIP through a test shim (`noc_axi2lite` / `noc_axi2ahb` / the `noc_chi_rnf` cache / `noc_axi2acelite`) |
+
+A `kind: periph` master is the DMA port of a peripheral in the APB subsystem
+(the GbE MAC, a USB device, a video capture engine): the peripheral's
+`<prefix>aw*`/`w*`/`b*`/`ar*`/`r*` pins become APB-subsystem ports
+`<periph>_axi_<sig>` (`<periph>_<grp>_<sig>` when the peripheral has more
+than one AXI port, `grp` = the prefix without its `_`), tb_top wires them to
+the NoC master port. The protocol is AXI4 (32-bit data); the manager's ID
+width must be at most `bus.id_width`. Missing optional request pins
+(`awprot`, `awlock`, `awcache`, `awqos`, ...) are driven with their AXI
+defaults. The agent on the port is passive: the scoreboard checks every beat
+the peripheral moves to or from a memory against the shadow of earlier
+writes, and the latency monitor records its transactions. Stimulus comes
+from tests that program the peripheral (see `regress.test_pkgs`).
 
 ## `iommus[]`
 
@@ -106,11 +121,12 @@ address with the channel bits removed) are generated for each memory.
 | Key | Meaning |
 |---|---|
 | `name`, `kind` | `memory` (VIP memory responder), `apb_bridge`, `vip` (generic AXI slave VIP), `rtl` (an `rtl` block module), `periph` (the AXI port of an APB peripheral) |
-| `periph`, `prefix` | `periph` only: the `ip` peripheral (by name) whose AXI4 subordinate pins serve this port, and their prefix (default `s_`). The APB subsystem exports the pins as `<periph>_axi_<sig>` and tb_top wires them to the NoC port; narrower IDs are zero-extended. Example: QSPI_XIP's XIP window. The scoreboard has no reference model for it (the media test checks the data), and the NoC model adds no `access_cycles` (the IP takes its own time); `access_cycles` is then only the zero-load latency bound |
+| `periph`, `prefix` | `periph` only: the `ip` or `rtl` peripheral (by name) whose AXI4 subordinate pins serve this port, and their prefix (default `s_`). The APB subsystem exports the pins as `<periph>_axi_<sig>` (`<periph>_<grp>_<sig>` when the peripheral has several AXI ports, e.g. a boot ROM `rom_*` and an XIP window `xip_*` of one flash controller: one `periph` slave per prefix) and tb_top wires them to the NoC port; narrower IDs are zero-extended (the port's ID must be at least `bus.id_width` wide). Example: QSPI_XIP's XIP window. The scoreboard has no reference model for it (the media test checks the data), and the NoC model adds no `access_cycles` (the IP takes its own time); `access_cycles` is then only the zero-load latency bound |
 | `base`, `size`, `node`, `access_cycles` | as above |
 | `slot_size` | `apb_bridge` only: slot window (default 4 KB) |
 | `peripherals` | `apb_bridge` only, see below |
-| `protocol` | `memory` and `vip` slaves: `axi4` (default), `axi4lite`, `ahb` (AHB-Lite) or `apb` (APB4) port on the generated NoC (`noc.model: mesh`); the bench answers through a shim to the AXI4 memory VIP. `apb_bridge` and `rtl` slaves are `axi4` |
+| `protocol` | `memory` and `vip` slaves: `axi4` (default), `axi4lite`, `ahb` (AHB-Lite) or `apb` (APB4) port on the generated NoC (`noc.model: mesh`); the bench answers through a shim to the AXI4 memory VIP. `rtl` slaves: `axi4` or `axi4lite`. `apb_bridge` and `periph` slaves are `axi4` |
+| `rtl` | `rtl` slaves: the module, see "`rtl` blocks" below |
 
 ### `peripherals[]`
 
@@ -123,7 +139,9 @@ address with the channel bits removed) are generated for each memory.
 | `vip` | `apb`: an APB slave VIP backed by a memory model |
 | `params` | wrapper parameter overrides |
 | `pins` | pass-through input pin -> SV expression (default `'0`); outputs become wires `<name>_<pin>` |
-| `pins_vip` | a pin-level device model on the IP's pins (`ip` peripherals only), see below |
+| `rtl` | instead of `ip` / `regs` / `vip`: the project's own APB peripheral, see "`rtl` blocks" below. Its RAL comes from `ral: <register_blocks name>` (no register RTL is generated for it) |
+| `ral` | `rtl` peripherals: the `register_blocks` entry that describes its registers (RAL, ID check of the smoke test); without it the slot has no RAL |
+| `pins_vip` | a pin-level device model on the IP's pins (`ip` and `rtl` peripherals), see below |
 
 #### `peripherals[].pins_vip`
 
@@ -152,18 +170,107 @@ by name. With `p_s`/`p_s_oe` outputs the model drives `p` bit by bit when
 model reads the bus as the wire actually is. With an open-drain `p_s_lo` output
 the model pulls `p` low, and `p_m_lo` gets `~p`. Otherwise `p` keeps its pull-up.
 
+### `rtl` blocks (project RTL)
+
+An `rtl:` block names a module of the project and its files; socgen reads
+the module's ANSI header (`lib/rtlmod.py`: parameters with their defaults,
+port directions and widths, `$clog2` and parameter arithmetic in ranges) and
+wires it by port name.
+
+```yaml
+rtl_root: ..                     # project RTL paths relative to the spec's parent directory
+slaves:
+  - name: plic                   # PLIC: 64-bit AXI4-Lite, the peripherals' interrupts, contexts out
+    kind: rtl
+    protocol: axi4lite
+    base: 0x0C00_0000
+    size: 0x400_0000
+    node: [0, 0]
+    rtl: {module: plic_axil, prefix: s_, files: [ip/plic/rtl/plic_arb.sv, ip/plic/rtl/plic_top.sv, ip/plic/rtl/plic_axil.sv],
+          data_width: 64, irq_in: src, irq_out: eip}
+  - name: clint
+    kind: rtl
+    protocol: axi4lite
+    ...
+    rtl: {module: clint_axil, prefix: s_, files: [...], data_width: 64, pins: {tick: "1'b1"}, export: [msip, mtip, mtime]}
+  - {name: bootrom, kind: periph, periph: fmc, prefix: rom_, base: 0x1800_0000, size: 0x1_0000, node: [1, 1]}
+  - name: periph
+    kind: apb_bridge
+    ...
+    peripherals:
+      - name: uart0
+        slot: 4
+        ral: uart16550
+        rtl: {module: uart16550_apb, files: [ip/uart16550/rtl/uart16550_fifo.sv, ...]}
+        pins: {rxd: "1'b1"}
+      - name: fmc
+        slot: 7
+        ral: fmc
+        rtl: {module: fmc_apb, files: [...], params: {ROM_HEX: {file: ip/fmc/sw/boot_rom.hex}}}
+        pins_vip: {model: my_flash_pair, files: [verif/soc/my_flash_pair.sv]}
+```
+
+| Key | Where | Meaning |
+|---|---|---|
+| `module` | all | module name |
+| `files` | all | SV files, in compile order (packages first), relative to `rtl_root` |
+| `params` | all | parameter overrides; `{file: <path>}` passes a file of the project (copied into the output) as a quoted path string, e.g. a `$readmemh` image |
+| `clock`, `reset` | all | clock / active-low reset port names (both get the SoC clock and reset); default `clk` / `rst_n`, for a peripheral `PCLK` / `PRESETN` when the module has them |
+| `irq` | peripheral | interrupt output port (default `irq` if the module has it; a module without one gets `irq[slot] = 0`) |
+| `prefix` | slave | prefix of the AXI pins (default none) |
+| `data_width` | slave | 32 (default) or 64. The NoC is 32-bit: a 64-bit `axi4lite` slave gets socgen's converter `rtl/soc/axil_32to64.sv` in front (write data replicated on both lanes, WSTRB on the lane of AWADDR[2]; read data lane selected by ARADDR[2]; one access at a time per direction). 64-bit AXI4 (burst) slaves are not supported |
+| `pins` | slave | input port -> SV expression (default `'0`) |
+| `irq_in` | slave | input vector that receives the peripheral interrupts: bit `N` = irq of APB slot `N - 1` (the PLIC convention, source 0 reserved). It must reach the highest slot with an interrupt + 1; bits without a peripheral are tied 0. At most one slave has `irq_in`: it is the SoC's interrupt controller (`IRQC_BASE`, the `irq` test) |
+| `irq_out` | slave | the interrupt controller's context output vector (bit `c` = context `c`), a SoC port to the CPU |
+| `export` | slave | other outputs that are SoC ports to the CPU cluster (a CLINT's `msip`, `mtip`, `mtime`) |
+| `fallback`, `filelist`, `apb` | master | as before for `kind: rtl` masters |
+
+Peripheral pins work as for `ip` peripherals: `pins` gives each input an
+expression, every output becomes a wire `<name>_<pin>`, and a `pins`
+expression may name another slot's output wire (the NC-SI pass-through of a
+MAC: `pt_rx_valid: ncsi_pt_rx_valid`). A pin that is an AXI port of a
+`periph` master / slave cannot be in `pins`.
+
+The bench has no CPU: the outputs named in `irq_out` and `export`, and the
+APB subsystem's interrupt lines, are wires of the interface
+`<soc>_soc_if` (`tb/<soc>_soc_if.sv`), which tb_top puts in the config DB as
+`"soc_vif"`. `soc_if.irq_force[i]` / `irq_value[i]` override the interrupt
+output of mapped APB slot `i` (tests use them to raise one interrupt at a
+time); `soc_if.route_done` rises when tb_top's interrupt routing check (it
+forces the same lines) is over.
+
+With an interrupt controller, tb_top's routing check also checks that each
+peripheral interrupt reaches exactly bit `slot + 1` of `irq_in`, and the
+`irq` test (default list) runs every interrupt through the controller over
+the NoC: for the `k`-th source, context `k % <contexts>`, priority 1,
+threshold 0, enable, raise the peripheral's interrupt, expect exactly that
+context output, claim = source, the output drops, release, complete, claim 0.
+The register layout is the RISC-V PLIC 1.0.0 one (priority `4*src`, enables
+`0x2000 + 0x80*ctx`, threshold / claim `0x20_0000 + 0x1000*ctx`).
+
 ## `register_blocks.<name>`
 
 `desc`, and `regs[]`: `name`, `offset`, `access` (`RO`, `RW`, `W1C`, `WO`),
-`reset`, `volatile`, `desc`, `fields[]` (`name`, `bits` "msb:lsb" or "n",
+`reset`, `volatile`, `no_rw_test`, `desc`, `fields[]` (`name`, `bits` "msb:lsb" or "n",
 `access`, `reset`). Without `fields`, the register is one 32-bit field.
+`no_rw_test: true` keeps a register out of the RAL test's write / read-back
+(writing it starts an engine, locks the block, or the hardware clamps the
+value); its reset value is still checked. For an `rtl` peripheral the block
+is only a RAL description: list the ID and the registers with a documented
+reset value.
 
 ## `regress`
 
 `ral_master` (master whose sequencer runs the RAL frontdoor, default the
-first master), and `lists.<listname>[]` of `test`, `seeds`, `plusargs`.
-Tests: `smoke`, `ral`, `path_latency`, `traffic`, `scenario`, `cov`, and
-`coherence` (needs `chi`; in the default list when `chi` is set). Each list
+first master), `test_pkgs`, and `lists.<listname>[]` of `test`, `seeds`, `plusargs`.
+Tests: `smoke`, `ral`, `irq` (needs an interrupt controller, `rtl.irq_in`; in
+the default list then), `path_latency`, `traffic`, `scenario`, `cov`, and
+`coherence` (needs `chi`; in the default list when `chi` is set).
+`test_pkgs: [{file: <path>, package: <name>}]` adds the project's own test
+packages (relative to `rtl_root`): socgen copies each into `out/<soc>/tb/`,
+compiles it after the generated test package and imports it in tb_top, so
+its classes can extend `<soc>_base_test` and use the env, the RAL and
+`soc_vif`. A list entry may then name any test `<t>`, run as `<soc>_<t>_test`. Each list
 is written to `regress/<soc>_<listname>.txt` in the format `regress/regress.py`
 reads. `cov` is the coverage-closure test: every master drives every burst
 shape (FIXED, WRAP, narrow, unaligned, partial strobes, 64-beat) to one
@@ -192,6 +299,8 @@ README).
 | `tb/<soc>_env_pkg.sv` | env: master agents, slave agents, behavioural NoC (`model: behavioral`), scoreboard, per-path latency monitor |
 | `rtl/noc_cfg_pkg.sv`, `rtl/<soc>_noc.sv` | `model: mesh` only: the generated NoC, see below |
 | `tb/<soc>_test_pkg.sv`, `tb/<soc>_tb_top.sv` | tests and top |
+| `tb/<soc>_soc_if.sv` | with `rtl` slaves that export outputs or an interrupt controller: the SoC's ports to the CPU, APB interrupt lines and overrides (`soc_vif`) |
+| `rtl/ext/...`, `tb/<test_pkg>.sv` | with `rtl_root`: copies of the project RTL, device models, parameter files and test packages the bench uses |
 | `sim/files.f`, `socgen.mk` | file list; `make build TB=<soc>` works from the repo root |
 | `regress/<soc>_<list>.txt` | regression lists |
 | `doc/<soc>.md`, `doc/<soc>_memmap.h`, `doc/<soc>_paths.csv` | address map, mesh placement, ideal latency per path, C header |

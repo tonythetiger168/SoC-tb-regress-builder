@@ -11,7 +11,7 @@
 #   make vip_build / make vip_run TEST=vip_axi4_loopback_test
 #   make build TB=axil / make run TB=axil TEST=axil_loopback_test   (AXI4-Lite VIP)
 #   make build TB=<soc> for a socgen-generated bench (socgen/out/<soc>/socgen.mk)
-# SIM=verilator (default) | vcs | xrun | questa
+# SIM=verilator (default) | vcs | xrun | questa | msim (minisim: no separate build, each run compiles)
 SIM      ?= verilator
 TEST     ?= soc_smoke_test
 SEED     ?= 1
@@ -86,6 +86,13 @@ build: uvm
 	mkdir -p $(BUILD) && cd $(BUILD) && vlib work && vlog -sv -timescale 1ns/1ps \
 	  +incdir+$(UVM_HOME) $(UVM_HOME)/uvm_pkg.sv -f $(CURDIR)/$(FLIST) -l build.log
 RUN_CMD = cd $(BUILD) && vsim -c -sv_seed $(SEED) $(TOP) +UVM_TESTNAME=$(TEST) $(PLUSARGS) -do "run -all; quit -f"
+else ifeq ($(SIM),msim)
+# minisim compiles and runs in one step; -uvm takes UVM from $(UVM_HOME)/.. (the uvm-core root)
+MSIM ?= msim
+build: uvm
+	mkdir -p $(BUILD)
+RUN_CMD = UVM_HOME=$(abspath $(UVM_HOME)/..) $(MSIM) -uvm -uvm-error-status -f $(FLIST) -top $(TOP) \
+  +UVM_TESTNAME=$(TEST) +UVM_NO_RELNOTES $(PLUSARGS)
 endif
 
 run:

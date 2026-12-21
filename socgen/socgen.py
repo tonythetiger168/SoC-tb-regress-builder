@@ -27,6 +27,7 @@ import jinja2  # noqa: E402
 import nocgen  # noqa: E402
 import openip  # noqa: E402
 import openvip  # noqa: E402
+import rtlmod  # noqa: E402
 import spec as specmod  # noqa: E402
 from spec import Obj, SpecError  # noqa: E402
 
@@ -47,6 +48,7 @@ DDR4_IP_FILES = ["rtl/axi_async_fifo.sv", "rtl/AXI_Async_Bridge_top.sv", "rtl/dd
 AXI_SLAVE_OUT = {"awready", "wready", "bid", "bresp", "bvalid", "arready", "rid", "rdata", "rresp", "rlast", "rvalid"}
 # repo files every generated bench compiles (from PR #1's VIPs and bridge)
 VIP_ROOT = os.environ.get("OPEN_VIP_ROOT", os.path.join(ROOT, "..", "open-vip-portfolio"))
+AXIL_DW_RTL = "rtl/soc/axil_32to64.sv"     # 32-bit AXI4-Lite NoC port -> 64-bit RTL slave
 COMMON = ["rtl/soc/axi2apb_bridge.sv", "vip/axi4/axi4_if.sv", "vip/apb/apb_if.sv",
           "vip/axi4/axi4_sva.sv", "vip/apb/apb_sva.sv", "vip/mem/mem_vip_pkg.sv",
           "vip/axi4/axi4_pkg.sv", "vip/apb/apb_pkg.sv"]
@@ -58,7 +60,7 @@ def env():
                            trim_blocks=False, lstrip_blocks=False)
     e.filters["sv_str"] = lambda s: '"%s"' % s
     e.filters["sv_h32"] = lambda v: "32'h%08X" % v
-    e.filters["is_rtl"] = lambda k: "1'b1" if k == "rtl" else "1'b0"
+    e.filters["is_rtl"] = lambda k: "1'b1" if k in ("rtl", "periph") else "1'b0"
     return e
 
 
@@ -80,7 +82,7 @@ def ral_blocks(m, ip_root):
         return blocks, []
     ids = []
     for s in m.apb.slots:
-        if s.kind == "vip" or (s.kind == "rtl_master" and not s.regs):
+        if s.kind == "vip" or (s.kind in ("rtl_master", "rtl") and not s.regs):
             s.ral_type = None
             ids.append(0)
             continue
@@ -96,7 +98,7 @@ def ral_blocks(m, ip_root):
                 for x in rb.regs:
                     vol = x.volatile or x.access in ("W1C",)
                     regs.append(Obj(name=x.name, offset=x.offset, access=x.access, reset=x.reset,
-                                    volatile=vol, testable=not vol and x.access != "WO",
+                                    volatile=vol, testable=not vol and x.access != "WO", no_rw_test=x.no_rw_test,
                                     fields=[Obj(f, volatile=vol) for f in x.fields]))
                 idr = next((x for x in rb.regs if x.name == "ID"), None)
                 b = Obj(type=f"{m.name}_{s.regs}_blk", src=f"register_blocks.{s.regs}", regs=regs,
@@ -115,7 +117,7 @@ def resolve_rtl(m):
         if x.kind != "rtl":
             continue
         missing = [f for f in ([x.rtl.filelist] if x.rtl.filelist else []) + x.rtl.files
-                   if not os.path.exists(os.path.join(ROOT, f))]
+                   if not os.path.exists(os.path.join(ROOT, f) if f == x.rtl.filelist else _src(m, f))]
         if not missing:
             continue
         if x.rtl.fallback != "vip":
@@ -136,37 +138,28 @@ def generate(m, out, ip_root, spec_path, write_repo_files=True, vip_root=None):
         print(f"socgen: {n}")
     M = m.name.upper()
     spec_rel = os.path.relpath(os.path.abspath(spec_path), ROOT)
+    m.copies = {}                         # project RTL copied into the output: rel dst -> abs src
     if m.apb:
         nslots = m.apb.size // m.apb.slot_size
         slot_bits = max(1, math.ceil(math.log2(nslots)))
         for s in m.apb.slots:
             s.dev = None
+            s.axi_groups = []
             if s.kind == "ip":
                 s.wrapper = openip.wrapper(ip_root, s.ip, s.params)
+                s.wrapper.update(module=f"{s.ip}_apb", clk_port="PCLK", rst_port="PRESETN", irq_port="irq",
+                                 paddr_w=12, what=f"{s.ip}_apb")
+                s.params_sv = dict(s.params)
+            elif s.kind == "rtl":
+                s.wrapper = _rtl_periph(m, s, out)
+                s.params_sv = s.wrapper.params_sv
+            if s.kind in ("ip", "rtl"):
                 for p in s.pins:
                     if p not in [x.name for x in s.wrapper.pins if x.dir == "input"]:
-                        raise SpecError(f"peripheral {s.name}: {s.ip}_apb has no input pin {p!r}")
+                        raise SpecError(f"peripheral {s.name}: {s.wrapper.what} has no input pin {p!r}")
                 s.pin_expr = dict(s.pins)
-                s.axi_ports = []
-                if s.axi_slave:                   # a slave of kind periph: export the IP's AXI port
-                    byname = {x.name: x for x in s.wrapper.pins}
-                    pre = s.axi_slave.prefix
-                    for sig in AXI_SIGS:
-                        p = byname.get(pre + sig)
-                        is_out = sig in AXI_SLAVE_OUT
-                        if p is None:
-                            if is_out:
-                                raise SpecError(f"slave {s.axi_slave.name}: {s.ip}_apb has no AXI output {pre}{sig}")
-                            continue
-                        if p.dir != ("output" if is_out else "input"):
-                            raise SpecError(f"slave {s.axi_slave.name}: {s.ip}_apb {pre}{sig} is {p.dir}")
-                        if p.name in s.pins:
-                            raise SpecError(f"peripheral {s.name}: pin {p.name} is the AXI port of slave "
-                                            f"{s.axi_slave.name}, not a pins entry")
-                        s.axi_ports.append(Obj(sig=sig, pin=p.name, dir=p.dir, width=p.width,
-                                               port=f"{s.name}_axi_{sig}"))
-                        if not is_out:
-                            s.pin_expr[p.name] = f"{s.name}_axi_{sig}"
+                _axi_groups(m, s)
+                s.axi_ports = [x for g in s.axi_groups for x in g.ports]
                 pv = s.pins_vip
                 if pv:
                     if pv.vip:
@@ -177,11 +170,15 @@ def generate(m, out, ip_root, spec_path, write_repo_files=True, vip_root=None):
                         pv.sources = []
                         text = ""
                         for f in pv.files:
-                            fp = f if os.path.isabs(f) else os.path.join(ROOT, f)
+                            fp = _src(m, f)
                             if not os.path.exists(fp):
                                 raise SpecError(f"peripheral {s.name}.pins_vip.files: {f} not found")
-                            pv.sources.append((None, f))
-                            text += open(fp).read() + "\n"
+                            if m.rtl_root:                 # copied into the output (rtl/ext/)
+                                pv.sources.append((None, _ext_file(m, f, out)))
+                            else:
+                                pv.sources.append((None, f))
+                            with open(fp) as fh:
+                                text += fh.read() + "\n"
                     mparams, ports = openvip.header(text, pv.model)
                     s.dev = openvip.wire(s, pv, ports, mparams, s.wrapper.pins)
                     s.pin_expr.update(s.dev.ip_inputs)
@@ -191,6 +188,9 @@ def generate(m, out, ip_root, spec_path, write_repo_files=True, vip_root=None):
         for r in b.regs:
             for f in r.fields:
                 f.mask = ((1 << f.width) - 1) << f.lsb
+    for t in m.slaves:
+        if t.kind == "rtl":
+            _rtl_slave(m, t, out)
     blocks, slot_ids = ral_blocks(m, ip_root)
     ip_commit = openip.commit(ip_root) if any(s.kind == "ip" for s in (m.apb.slots if m.apb else [])) else ""
     vip_slots = [s for s in m.apb.slots if s.kind == "vip"] if m.apb else []
@@ -207,13 +207,28 @@ def generate(m, out, ip_root, spec_path, write_repo_files=True, vip_root=None):
                rtl_masters=[x for x in m.masters if x.kind == "rtl"],
                rtl_slaves=[t for t in m.slaves if t.kind == "rtl"], dram_chans=dram_chans,
                noc_hookup=nocgen.tb_hookup(m) if m.noc.model == "mesh" else "",
-               axi_slots=[s for s in m.apb.slots if s.kind == "ip" and s.axi_slave] if m.apb else [])
+               axi_slots=[s for s in m.apb.slots if s.kind in ("ip", "rtl") and s.axi_groups] if m.apb else [],
+               periph_masters=[x for x in m.masters if x.kind == "periph"],
+               irq_slots=[(i, sl) for i, sl in enumerate(m.apb.slots) if sl.kind in ("ip", "rtl") and sl.wrapper.has_irq]
+               if m.apb else [],
+               soc_if=_has_soc_if(m), axi_req_default=AXI_REQ_DEFAULT, axi_slave_out=AXI_SLAVE_OUT,
+               plic_src=_plic_src(m))
 
     if os.path.isdir(out):
         shutil.rmtree(out)
     for d in ("rtl", "rtl/ip", "rtl/vip", "tb", "sim", "doc"):
         os.makedirs(os.path.join(out, d), exist_ok=True)
     written = []
+    for dst, src in sorted(m.copies.items()):
+        os.makedirs(os.path.dirname(os.path.join(out, dst)), exist_ok=True)
+        shutil.copy(src, os.path.join(out, dst))
+    test_files = []
+    for tp in m.test_pkgs:
+        a = _src(m, tp.file)
+        if not os.path.exists(a):
+            raise SpecError(f"regress.test_pkgs: {tp.file} not found ({a})")
+        shutil.copy(a, os.path.join(out, "tb", os.path.basename(a)))
+        test_files.append(f"{os.path.relpath(out, ROOT)}/tb/{os.path.basename(a)}")
 
     def put(rel, text):
         p = os.path.join(out, rel)
@@ -277,11 +292,17 @@ def generate(m, out, ip_root, spec_path, write_repo_files=True, vip_root=None):
     render("env_pkg.sv.j2", f"tb/{m.name}_env_pkg.sv")
     render("test_pkg.sv.j2", f"tb/{m.name}_test_pkg.sv")
     render("tb_top.sv.j2", f"tb/{m.name}_tb_top.sv")
+    if ctx["soc_if"]:
+        render("soc_if.sv.j2", f"tb/{m.name}_soc_if.sv")
 
     rel_out = os.path.relpath(out, ROOT)
     rtl_objs = [x for x in m.masters if x.kind == "rtl"] + [t for t in m.slaves if t.rtl]
-    ext = [f for x in rtl_objs for f in x.rtl.files] + \
+    ext = [f for x in rtl_objs if x.kind == "rtl" and x in m.masters for f in _rtl_files(m, x.rtl.files, out)] + \
+          [f for t in m.slaves if t.rtl for f in t.files_f] + \
+          [f for s in (m.apb.slots if m.apb else []) if s.kind == "rtl" for f in s.wrapper.files] + \
           [f"-f {x.rtl.filelist}" for x in rtl_objs if x.rtl.filelist]
+    if any(t.kind == "rtl" and t.rtl.data_width == 64 for t in m.slaves):
+        ext.append(AXIL_DW_RTL)
     fl = ["// generated by socgen: paths relative to the repo root",
           "+incdir+vip/mem", "+incdir+vip/axi4", "+incdir+vip/apb", f"+incdir+{rel_out}/rtl/ip"]
     if m.addr_width != 32:                  # AXI4 VIP address width (vip/axi4/axi4_pkg.sv AXI4_AW)
@@ -298,7 +319,8 @@ def generate(m, out, ip_root, spec_path, write_repo_files=True, vip_root=None):
     pre = [f for f in ("vip/common/fcov_pkg.sv", "vip/common/lat_pkg.sv") if os.path.exists(os.path.join(ROOT, f))]
     i = common.index("vip/axi4/axi4_pkg.sv")
     common[i:i] = pre + ["vip/mem/mem_vip_pkg.sv"]
-    fl += common + [f"{rel_out}/tb/{m.name}_{x}.sv" for x in ("ral_pkg", "env_pkg", "test_pkg", "tb_top")]
+    fl += common + [f"{rel_out}/tb/{m.name}_{x}.sv" for x in ("ral_pkg", "env_pkg", "test_pkg")]
+    fl += test_files + [f"{rel_out}/tb/{m.name}_soc_if.sv"] * bool(ctx["soc_if"]) + [f"{rel_out}/tb/{m.name}_tb_top.sv"]
     put("sim/files.f", "\n".join(fl) + "\n")
     mk = (f"# generated by socgen from {spec_rel}\n"
           f"TOP_{m.name} := {m.name}_tb_top\nFLIST_{m.name} := {rel_out}/sim/files.f\n")
@@ -357,6 +379,211 @@ def generate(m, out, ip_root, spec_path, write_repo_files=True, vip_root=None):
     return written
 
 
+
+# ---------------------------------------------------------------------------
+# a project's own RTL (rtl: blocks of peripherals, slaves and masters)
+APB_PORTS = ["PSEL", "PENABLE", "PWRITE", "PADDR", "PWDATA", "PSTRB", "PRDATA", "PREADY", "PSLVERR"]
+# manager-side defaults for AXI request signals an RTL master does not have
+AXI_REQ_DEFAULT = {"awid": "'0", "awlen": "8'd0", "awsize": "3'd2", "awburst": "2'b01", "awprot": "3'h0",
+                   "wlast": "1'b1", "arid": "'0", "arlen": "8'd0", "arsize": "3'd2", "arburst": "2'b01",
+                   "arprot": "3'h0"}
+AXI_MST_NEED = ["awaddr", "awvalid", "wdata", "wstrb", "wvalid", "bready", "araddr", "arvalid", "rready"]
+
+
+def _src(m, f):
+    """absolute path of an rtl file: absolute, under rtl_root, or repo-relative"""
+    if os.path.isabs(f):
+        return f
+    return os.path.join(m.rtl_root, f) if m.rtl_root else os.path.join(ROOT, f)
+
+
+def _ext_file(m, f, out):
+    """with rtl_root: a project file is copied into <out>/rtl/ext/<path under rtl_root>;
+    returns its repo-relative path in the output (the file list entry)"""
+    a = os.path.abspath(_src(m, f))
+    if not os.path.exists(a):
+        raise SpecError(f"rtl file {f} not found ({a})")
+    if m.rtl_root and os.path.commonpath([a, m.rtl_root]) == m.rtl_root:
+        rel = os.path.relpath(a, m.rtl_root)
+    else:
+        rel = os.path.join("abs", os.path.basename(a))
+    dst = os.path.join("rtl", "ext", rel)
+    m.copies[dst] = a
+    return f"{os.path.relpath(out, ROOT)}/{dst}"
+
+
+def _rtl_files(m, files, out):
+    """file list entries of rtl.files: copied (rtl_root) or as given (repo-relative)"""
+    return [_ext_file(m, f, out) if m.rtl_root else f for f in files]
+
+
+def _rtl_params(m, r, out, what):
+    """rtl.params rendered as SV: {file: x} copies x into the output and passes its path"""
+    sv = {}
+    for k, v in r.params.items():
+        if isinstance(v, dict):
+            sv[k] = '"' + _ext_file(m, v["file"], out) + '"' if m.rtl_root else '"' + v["file"] + '"'
+            if not m.rtl_root and not os.path.exists(_src(m, v["file"])):
+                raise SpecError(f"{what}.params.{k}: {v['file']} not found")
+        else:
+            sv[k] = v
+    return sv
+
+
+def _parse_rtl(m, r, what):
+    files = [_src(m, f) for f in r.files]
+    for f, a in zip(r.files, files):
+        if not os.path.exists(a):
+            raise SpecError(f"{what}.files: {f} not found ({a})")
+    ov = {k: v for k, v in r.params.items() if not isinstance(v, dict)}
+    return rtlmod.parse(files, r.module, ov, what)
+
+
+def _rtl_periph(m, s, out):
+    """APB peripheral with rtl: {module, files}: its pins from the module header"""
+    what = f"peripheral {s.name}.rtl"
+    h = _parse_rtl(m, s.rtl, what)
+    byname = {p.name: p for p in h.ports}
+    clk = s.rtl.clock or ("PCLK" if "PCLK" in byname else "clk")
+    rst = s.rtl.reset or ("PRESETN" if "PRESETN" in byname else "rst_n")
+    for n, d in [(clk, "input"), (rst, "input")] + [(x, "output" if x in ("PRDATA", "PREADY", "PSLVERR") else "input")
+                                                     for x in APB_PORTS]:
+        if n not in byname or byname[n].dir != d:
+            raise SpecError(f"{what}: {s.rtl.module} has no {d} {n} (APB4 completer: PCLK/clk, PRESETN/rst_n, "
+                            f"{' '.join(APB_PORTS)})")
+    irq = s.rtl.irq
+    has_irq = irq in byname and byname[irq].dir == "output" and byname[irq].width == 1
+    skip = set(APB_PORTS) | {clk, rst} | ({irq} if has_irq else set())
+    pins = [Obj(dir=p.dir, name=p.name, width=p.width) for p in h.ports if p.name not in skip]
+    files = _rtl_files(m, s.rtl.files, out)
+    return Obj(params=h.params, pins=pins, has_irq=has_irq, module=s.rtl.module, clk_port=clk, rst_port=rst,
+               irq_port=irq, paddr_w=byname["PADDR"].width, what=s.rtl.module, files=files,
+               params_sv=_rtl_params(m, s.rtl, out, what))
+
+
+def _axi_groups(m, s):
+    """the peripheral's AXI ports that serve NoC ports: subordinate ports (slaves of kind
+    periph) and manager ports (masters of kind periph). Each becomes a group of
+    APB-subsystem ports <periph>_<grp>_<sig>; grp is `axi` when the peripheral has one
+    such port, else the pin prefix without its trailing _ (rom_ -> rom)."""
+    byname = {x.name: x for x in s.wrapper.pins}
+    s.out_conn = {}
+    groups = [("slave", t) for t in s.axi_slaves] + [("master", x) for x in s.axi_masters]
+    for kind, t in groups:
+        pre = t.prefix
+        grp = "axi" if len(groups) == 1 else (pre.rstrip("_") or kind)
+        g = Obj(kind=kind, target=t, prefix=pre, name=grp, ports=[], missing=[])
+        for sig in AXI_SIGS:
+            p = byname.get(pre + sig)
+            resp = sig in AXI_SLAVE_OUT            # driven by the subordinate
+            ip_out = resp if kind == "slave" else not resp
+            if p is None:
+                if kind == "slave" and resp:
+                    raise SpecError(f"slave {t.name}: {s.wrapper.what} has no AXI output {pre}{sig}")
+                if kind == "master" and sig in AXI_MST_NEED:
+                    raise SpecError(f"master {t.name}: {s.wrapper.what} has no AXI output {pre}{sig}")
+                g.missing.append(sig)
+                continue
+            if p.dir != ("output" if ip_out else "input"):
+                raise SpecError(f"{kind} {t.name}: {s.wrapper.what} {pre}{sig} is {p.dir}")
+            if p.name in s.pins:
+                raise SpecError(f"peripheral {s.name}: pin {p.name} is the AXI port of {kind} {t.name}, "
+                                "not a pins entry")
+            if sig in ("awid", "arid") and kind == "master" and p.width > m.id_width:
+                raise SpecError(f"master {t.name}: {s.wrapper.what} {p.name} is {p.width} bits, the NoC carries "
+                                f"bus.id_width = {m.id_width}")
+            if sig in ("awid", "arid") and kind == "slave" and p.width < m.id_width:
+                raise SpecError(f"slave {t.name}: {s.wrapper.what} {p.name} is {p.width} bits, narrower than the "
+                                f"NoC's bus.id_width = {m.id_width} (the response would lose ID bits)")
+            g.ports.append(Obj(sig=sig, pin=p.name, dir=p.dir, width=p.width, port=f"{s.name}_{grp}_{sig}",
+                               group=g))
+            if not ip_out:
+                s.pin_expr[p.name] = f"{s.name}_{grp}_{sig}"
+            else:                                  # IP output wired straight to the subsystem port
+                s.out_conn[p.name] = f"{s.name}_{grp}_{sig}"
+        s.axi_groups.append(g)
+        t.axi_group = g
+
+
+def _rtl_slave(m, t, out):
+    """kind rtl slave: ports from the module header (when files are given), extra
+    pins, the interrupt sources (irq_in) and the exported outputs"""
+    what = f"slave {t.name}.rtl"
+    r = t.rtl
+    t.files_f = _rtl_files(m, r.files, out)
+    t.params_sv = _rtl_params(m, r, out, what)
+    t.hdr = None
+    t.dw = r.data_width
+    if not r.files:
+        if r.pins or r.irq_in or r.export or t.protocol != "axi4" or r.data_width != 32:
+            raise SpecError(f"{what}: pins / irq_in / export / axi4lite / data_width need rtl.files "
+                            "(socgen reads the module header)")
+        return
+    h = _parse_rtl(m, r, what)
+    t.hdr = h
+    byname = {p.name: p for p in h.ports}
+    sigs = AXI_SIGS if t.protocol == "axi4" else [n for n, _, _ in nocgen.LITE]
+    for n in (r.clock, r.reset):
+        if n not in byname or byname[n].dir != "input":
+            raise SpecError(f"{what}: {r.module} has no input {n} (rtl.clock / rtl.reset)")
+    t.axi = []
+    for sig in sigs:
+        p = byname.get(r.prefix + sig)
+        resp = sig in AXI_SLAVE_OUT
+        if p is None:
+            if resp or sig.endswith(("valid", "addr")):
+                raise SpecError(f"{what}: {r.module} has no AXI port {r.prefix}{sig}")
+            continue
+        if p.dir != ("output" if resp else "input"):
+            raise SpecError(f"{what}: {r.module} {r.prefix}{sig} is {p.dir}")
+        want = {"wdata": r.data_width, "rdata": r.data_width, "wstrb": r.data_width // 8}.get(sig)
+        if want and p.width != want:
+            raise SpecError(f"{what}: {r.module} {p.name} is {p.width} bits; rtl.data_width {r.data_width} "
+                            f"needs {want}")
+        t.axi.append(Obj(sig=sig, pin=p.name, width=p.width))
+    used = {x.pin for x in t.axi} | {r.clock, r.reset}
+    t.extra = [p for p in h.ports if p.name not in used]
+    for k in r.pins:
+        if k not in byname or byname[k].dir != "input" or k in used:
+            raise SpecError(f"{what}.pins: {r.module} has no input pin {k!r}")
+    t.irq_port = None
+    if r.irq_in:
+        p = byname.get(r.irq_in)
+        if p is None or p.dir != "input":
+            raise SpecError(f"{what}.irq_in: {r.module} has no input {r.irq_in!r}")
+        if r.irq_in in r.pins:
+            raise SpecError(f"{what}: {r.irq_in} is irq_in, not a pins entry")
+        top = max(s.slot for s in m.apb.slots) + 1
+        if p.msb < top or p.lsb > 1:
+            raise SpecError(f"{what}.irq_in: {r.irq_in}[{p.msb}:{p.lsb}] cannot take source {top} "
+                            f"(APB slot {top - 1}; source = slot + 1)")
+        t.irq_port = p
+    for x in r.export + ([r.irq_out] if r.irq_out else []):
+        if x not in byname or byname[x].dir != "output" or x in used:
+            raise SpecError(f"{what}.export / irq_out: {r.module} has no output {x!r}")
+    if r.irq_out and not r.irq_in:
+        raise SpecError(f"{what}.irq_out: only on the interrupt controller (with irq_in)")
+    t.outputs = [p for p in t.extra if p.dir == "output"]
+    t.inputs = [p for p in t.extra if p.dir == "input"]
+
+def _plic_src(m):
+    """(source, mapped-slot index or None, name) for every bit of the interrupt controller's
+    irq_in input: source N = the irq of APB slot N - 1"""
+    if not m.plic:
+        return []
+    p = m.plic.irq_port
+    by = {sl.slot + 1: (i, sl.name) for i, sl in enumerate(m.apb.slots)
+          if sl.kind in ("ip", "rtl") and sl.wrapper.has_irq}
+    return [(b, *by.get(b, (None, None))) for b in range(p.lsb, p.msb + 1)]
+
+
+def _has_soc_if(m):
+    """the bench's <soc>_soc_if: SoC ports to the CPU (rtl slave exports, the interrupt
+    controller's outputs) and the per-peripheral interrupt overrides"""
+    return bool(m.plic or any(t.kind == "rtl" and t.rtl.export for t in m.slaves)
+                or any(s.kind == "rtl" for s in (m.apb.slots if m.apb else [])))
+
+
 def _includes(ip_root, ip):
     import re
     out = []
@@ -398,18 +625,50 @@ def _doc(m, spec_rel, slot_ids, ip_commit):
         L.append(f"| {x.name} | 0x{x.base:08X} | 0x{x.size:X} | {x.channels} x {x.kind} ports S_{x.name.upper()}0.."
                  f"{x.channels - 1}, {x.granule // 1024} KB granule, hash {x.hash} |")
     for s in m.slaves:
-        L.append(f"| {s.name} | 0x{s.base:08X} | 0x{s.size:X} | {s.kind} S_{s.name.upper()} |")
+        what = f"{s.kind} S_{s.name.upper()}"
+        if s.kind == "periph":
+            what += f": {s.periph} `{s.prefix}*` AXI4 subordinate port"
+        elif s.kind == "rtl":
+            what += f": `{s.rtl.module}` {nocgen.PROTO_NAME[s.protocol]}"
+            if s.rtl.data_width == 64:
+                what += " 64-bit (behind axil_32to64)"
+        L.append(f"| {s.name} | 0x{s.base:08X} | 0x{s.size:X} | {what} |")
+    pm = [x for x in m.masters if x.kind == "periph"]
+    if pm:
+        L += ["", "Masters that are the AXI4 manager port of an APB peripheral: " +
+              ", ".join(f"{x.name} ({x.periph} `{x.prefix}*`)" for x in pm) + "."]
     if m.apb:
-        L += ["", f"## APB slots ({m.apb.name})", "", "| Slot | Base | Name | Block | ID |", "|---|---|---|---|---|"]
+        plic = m.plic
+        L += ["", f"## APB slots ({m.apb.name})", ""]
+        L += ["| Slot | Base | Name | Block | ID | IRQ |" if plic else "| Slot | Base | Name | Block | ID |",
+              "|---|---|---|---|---|---|" if plic else "|---|---|---|---|---|"]
         for s, i in zip(m.apb.slots, slot_ids):
-            blk = f"open-ip {s.ip}" if s.kind == "ip" else (f"register_blocks.{s.regs}" if s.kind == "regs" else "APB VIP")
-            L.append(f"| {s.slot} | 0x{s.base:08X} | {s.name} | {blk} | {'0x%08X' % i if i else '-'} |")
+            blk = (f"open-ip {s.ip}" if s.kind == "ip" else f"`{s.rtl.module}`" if s.kind == "rtl" else
+                   f"register_blocks.{s.regs}" if s.kind == "regs" else "APB VIP")
+            row = f"| {s.slot} | 0x{s.base:08X} | {s.name} | {blk} | {'0x%08X' % i if i else '-'} |"
+            if plic:
+                has = s.kind in ("ip", "rtl") and s.wrapper.has_irq
+                row += f" {plic.name} source {s.slot + 1} |" if has else " - |"
+            L.append(row)
         if ip_commit:
             L += ["", f"open-ip-portfolio commit `{ip_commit}`."]
+    for t in [x for x in m.slaves if x.kind == "rtl" and getattr(x, "hdr", None)]:
+        r = t.rtl
+        if r.irq_in:
+            L += ["", f"## Interrupts ({t.name}, `{r.module}`)", "",
+                  f"`{t.name}.{r.irq_in}[N]` = irq of APB slot N-1 (source 0 is reserved; sources of slots "
+                  f"without an interrupt and above the last slot are tied low)."]
+            if r.irq_out:
+                w = next(p.width for p in t.outputs if p.name == r.irq_out)
+                L.append(f"`{t.name}.{r.irq_out}[{w - 1}:0]`: the context outputs, SoC ports to the CPU cluster.")
+        if r.export:
+            L += ["", f"SoC ports of {t.name} to the CPU cluster: " +
+                  ", ".join(f"`{t.name}_{p.name}[{p.width - 1}:0]`" for p in t.outputs if p.name in r.export) + "."]
     L += ["", "## Placement", "", "| Endpoint | Node [x, y] | Notes |", "|---|---|---|"]
     for x in m.masters:
         notes = [x.qos_class, f"prio {x.priority}"] + ([f"IOMMU {x.iommu}"] if x.iommu else []) + \
-                ([f"target {x.latency_target} cyc"] if x.latency_target else []) + ([f"rtl {x.rtl.module}"] if x.rtl else [])
+                ([f"target {x.latency_target} cyc"] if x.latency_target else []) + ([f"rtl {x.rtl.module}"] if x.rtl else []) + \
+                ([f"periph {x.periph}"] if x.kind == "periph" else [])
         L.append(f"| master {x.name} | {list(x.node)} | {', '.join(notes)} |")
     for t in m.targets:
         L.append(f"| port {t.name} | {list(t.node)} | access {t.access} |")
@@ -1107,26 +1366,29 @@ def _cov_waivers(m, spec_rel):
         L.append("toggle u_apb \\w*a[rw]size\\[2\\] # 32-bit data bus: AxSIZE <= 2, bit 2 is always 0")
     L.append("toggle u_apb(\\.[\\w*]+)? (rst_n|PRESETN):1->0 # power-on reset only: the socgen benches do not "
              "reset mid-run (each block's reset is checked by its own bench and the RAL reset test)")
-    tied = [i for i, sl in enumerate(m.apb.slots) if not (sl.kind == "ip" and sl.wrapper.has_irq)]
+    tied = [i for i, sl in enumerate(m.apb.slots) if not (sl.kind in ("ip", "rtl") and sl.wrapper.has_irq)]
     if tied:
         L.append(f"toggle u_apb irq\\[({'|'.join(map(str, tied))})\\] # tied to 0: register blocks, APB VIP "
                  "slots and IPs without an interrupt output (the IP interrupts are driven by the tb_top "
                  "routing check)")
     for sl in m.apb.slots:
-        if sl.kind == "ip":
+        if sl.kind in ("ip", "rtl"):
             axi = {x.pin for x in getattr(sl, "axi_ports", [])}
             pins = [p.name for p in sl.wrapper.pins if p.name not in axi]
             if pins:
-                L.append(f"toggle u_apb {sl.name}_({'|'.join(pins)})(\\[|:) # {sl.ip} pins: "
-                         f"IP function, closed at 100% by its own bench in open-ip-portfolio")
+                who = (f"{sl.ip} pins: IP function, closed at 100% by its own bench in open-ip-portfolio"
+                       if sl.kind == "ip" else
+                       f"{sl.rtl.module} pins: IP function, closed by the block's own bench in the project")
+                L.append(f"toggle u_apb {sl.name}_({'|'.join(pins)})(\\[|:) # {who}")
             if sl.dev:
                 L.append(f"toggle u_apb {sl.name}_vip_\\w+ # device model on {sl.name}'s pins (IP function)")
-            if getattr(sl, "axi_slave", None):
-                t = next((x for x in m.slaves if x.name == sl.axi_slave.name), None)
-                if t is not None:
-                    w = (t.size - 1).bit_length()
-                    L.append(f"toggle u_apb {sl.name}_\\w*a[rw]addr\\[({_bits((1 << 32) - (1 << w))})\\] "
-                             f"# {sl.name} AXI port window 0x{t.base:08X}/0x{t.size:X}: bits {w}..31 are constant")
+            for g in getattr(sl, "axi_groups", []):
+                if g.kind != "slave":
+                    continue
+                t = g.target
+                w = (t.size - 1).bit_length()
+                L.append(f"toggle u_apb {sl.name}_{g.name}_a[rw]addr\\[({_bits((1 << 32) - (1 << w))})\\] "
+                         f"# {sl.name} AXI port window 0x{t.base:08X}/0x{t.size:X}: bits {w}..31 are constant")
     L.append(f"branch u_apb cond_(then|else) \\S*{m.name}_apb_subsys\\.sv:\\d+$ # device-model pin hookups "
              f"(open-drain lines): IP function, see the IP pin waivers")
     for bn in dict.fromkeys(sl.regs for sl in m.apb.slots if sl.kind == "regs"):

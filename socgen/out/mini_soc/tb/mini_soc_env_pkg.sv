@@ -502,8 +502,12 @@ package mini_soc_env_pkg;
       $display("LAT %s %s %s %0d", M_NAME[t.port], s, t.write ? "W" : "R", cyc);
       if (cfg.zero_load_check && si != S_DEF) begin
         // a CHI master's cache hit is not bounded below by the NoC
+        // an RTL subordinate (kind rtl / periph) answers in its own time, possibly sooner than
+        // the one-cycle VIP slave the NoC figures assume, and an AXI4-Lite subordinate port
+        // skips part of the adapter: its floor is the NoC path less 3 cycles
         int lo = (M_PROTO[t.port] == "chi") ? 0 :
-                 REQ_LAT[t.port][si] + RSP_LAT[t.port][si] + ((S_KIND[si] == "apb_bridge" || S_KIND[si] == "periph" || S_DRAM[si]) ? 0 : S_ACCESS[si]);
+                 (S_KIND[si] == "rtl" || S_KIND[si] == "periph") ? REQ_LAT[t.port][si] + RSP_LAT[t.port][si] - 3 :
+                 REQ_LAT[t.port][si] + RSP_LAT[t.port][si] + ((S_KIND[si] == "apb_bridge" || S_DRAM[si]) ? 0 : S_ACCESS[si]);
         int hi = IDEAL_LAT[t.port][si] + cfg.zero_load_slack + (t.write ? 2 : 1) * int'(t.len);
 
         if (cyc < lo)
