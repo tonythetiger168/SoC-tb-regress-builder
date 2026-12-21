@@ -15,7 +15,8 @@ module {{ m.name }}_tb_top;
   `include "uvm_macros.svh"
   import {{ m.name }}_pkg::*;
   import {{ m.name }}_test_pkg::*;
-
+{% for tp in m.test_pkgs %}  import {{ tp.package }}::*;
+{% endfor %}
   logic {{ m.clock.name }} = 1'b0;
   logic aresetn = 1'b0;
   always #({{ m.clock.period_ns / 2 }}) {{ m.clock.name }} = ~{{ m.clock.name }};
@@ -34,6 +35,9 @@ module {{ m.name }}_tb_top;
 {% endif %}  axi4_if m_if [NM] (.aclk({{ m.clock.name }}), .aresetn({{ if_rst }}));
   axi4_if s_if [NS] (.aclk({{ m.clock.name }}), .aresetn({{ if_rst }}));
 {% for s in vip_slots %}  apb_if  apb_{{ s.name }}_if (.pclk({{ m.clock.name }}), .presetn(aresetn));
+{% else %}  // no APB VIP slot: one unused apb_if instance, so that apb_pkg's virtual
+  // interface type has an instance to elaborate against (minisim needs one)
+  apb_if  apb_unused_if (.pclk({{ m.clock.name }}), .presetn(aresetn));
 {% endfor %}
   for (genvar i = 0; i < NM; i++) begin : g_m
     axi4_sva #(.NAME($sformatf("m_%0d", i))) u_sva (m_if[i]);
@@ -70,12 +74,19 @@ module {{ m.name }}_tb_top;
     .{{ s.name }}_pwrite({{ s.name }}_pwrite), .{{ s.name }}_pwdata({{ s.name }}_pwdata), .{{ s.name }}_pstrb({{ s.name }}_pstrb),
     .{{ s.name }}_pprot(), .{{ s.name }}_prdata({{ s.name }}_prdata), .{{ s.name }}_pready({{ s.name }}_pready),
     .{{ s.name }}_pslverr({{ s.name }}_pslverr),
-{% endfor %}{% for s in axi_slots %}{% for x in s.axi_ports %}    .{{ x.port }}(s_if[S_{{ s.axi_slave.name|upper }}].{{ x.sig }}{% if x.width < (8 if x.sig in ('awid','bid','arid','rid') else 32) and x.sig in ('awid','bid','arid','rid','awaddr','araddr','wdata','rdata') %}[{{ x.width - 1 }}:0]{% endif %}),
+{% endfor %}{% for s in axi_slots %}{% for x in s.axi_ports %}{% set ifc = ('s_if[S_' if x.group.kind == 'slave' else 'm_if[M_') ~ x.group.target.name|upper ~ ']' %}    .{{ x.port }}({{ ifc }}.{{ x.sig }}{% if x.width < (8 if x.sig in ('awid','bid','arid','rid') else 32) and x.sig in ('awid','bid','arid','rid','awaddr','araddr','wdata','rdata') %}[{{ x.width - 1 }}:0]{% endif %}),
 {% endfor %}{% endfor %}    .irq(apb_irq)
   );
-{% for s in axi_slots %}{% for x in s.axi_ports if x.dir == 'output' and x.sig in ('bid', 'rid') and x.width < 8 %}  assign s_if[S_{{ s.axi_slave.name|upper }}].{{ x.sig }}[7:{{ x.width }}] = '0;    // the NoC keeps the master ID itself
-{% endfor %}{% endfor %}
-{% set irq_slots = [] %}{% for s in m.apb.slots %}{% if s.kind == 'ip' and s.wrapper.has_irq %}{% set _ = irq_slots.append((loop.index0, s.name)) %}{% endif %}{% endfor %}{% if irq_slots %}
+{% for s in axi_slots %}{% for g in s.axi_groups %}{% if g.kind == 'slave' %}{% for x in g.ports if x.dir == 'output' and x.sig in ('bid', 'rid') and x.width < 8 %}  assign s_if[S_{{ g.target.name|upper }}].{{ x.sig }}[7:{{ x.width }}] = '0;    // the NoC keeps the master ID itself
+{% endfor %}{% else %}{% set M = 'm_if[M_' ~ g.target.name|upper ~ ']' %}  // NoC master port M_{{ g.target.name|upper }}: the AXI4 manager port of {{ s.name }} ({{ s.wrapper.what }} {{ g.prefix }}*)
+{% for x in g.ports if x.dir == 'output' and x.sig in ('awid', 'arid') and x.width < 8 %}  assign {{ M }}.{{ x.sig }}[7:{{ x.width }}] = '0;
+{% endfor %}{% for sig in g.missing if sig not in axi_slave_out %}  assign {{ M }}.{{ sig }} = {{ axi_req_default[sig] }};   // {{ s.wrapper.what }} has no {{ g.prefix }}{{ sig }}
+{% endfor %}  assign {{ M }}.awlock = 1'b0;
+  assign {{ M }}.arlock = 1'b0;
+  assign {{ M }}.awcache = 4'h0;
+  assign {{ M }}.arcache = 4'h0;
+{% endif %}{% endfor %}{% endfor %}
+{% if irq_slots %}
   // Interrupt routing (SoC glue): after reset, hold every IP interrupt output
   // low, then drive each one high and low on its own and check that exactly
   // apb_irq[slot] follows. What makes an IP raise its interrupt is IP function,
@@ -84,19 +95,22 @@ module {{ m.name }}_tb_top;
   initial begin
     wait (aresetn);
     repeat (2) @(posedge {{ m.clock.name }});
-{% for i, n in irq_slots %}    force u_apb.u_{{ n }}.irq = 1'b0;
+{% for i, sl in irq_slots %}    force u_apb.u_{{ sl.name }}.{{ sl.wrapper.irq_port }} = 1'b0;
 {% endfor %}    @(posedge {{ m.clock.name }});
-{% for i, n in irq_slots %}    force u_apb.u_{{ n }}.irq = 1'b1;
+{% for i, sl in irq_slots %}    force u_apb.u_{{ sl.name }}.{{ sl.wrapper.irq_port }} = 1'b1;
     repeat (2) @(posedge {{ m.clock.name }});
     if (apb_irq !== {{ m.apb.slots|length }}'(1) << {{ i }})
-      `uvm_error("IRQ_ROUTE", $sformatf("{{ n }} interrupt: apb_irq = 'b%b, expected only bit {{ i }}", apb_irq))
-    force u_apb.u_{{ n }}.irq = 1'b0;
+      `uvm_error("IRQ_ROUTE", $sformatf("{{ sl.name }} interrupt: apb_irq = 'b%b, expected only bit {{ i }}", apb_irq))
+{% if m.plic %}    if ({{ m.plic.name }}_{{ m.plic.irq_port.name }} !== {{ m.plic.irq_port.width }}'(1) << {{ sl.slot + 1 - m.plic.irq_port.lsb }})
+      `uvm_error("IRQ_ROUTE", $sformatf("{{ sl.name }} interrupt: {{ m.plic.name }} {{ m.plic.irq_port.name }} = 'h%h, expected only source {{ sl.slot + 1 }}", {{ m.plic.name }}_{{ m.plic.irq_port.name }}))
+{% endif %}    force u_apb.u_{{ sl.name }}.{{ sl.wrapper.irq_port }} = 1'b0;
     repeat (2) @(posedge {{ m.clock.name }});
     if (apb_irq !== '0)
-      `uvm_error("IRQ_ROUTE", $sformatf("{{ n }} interrupt released: apb_irq = 'b%b", apb_irq))
-{% endfor %}{% for i, n in irq_slots %}    release u_apb.u_{{ n }}.irq;
-{% endfor %}    `uvm_info("IRQ_ROUTE", "{{ irq_slots|length }} IP interrupts reach their apb_irq bits", UVM_LOW)
-  end
+      `uvm_error("IRQ_ROUTE", $sformatf("{{ sl.name }} interrupt released: apb_irq = 'b%b", apb_irq))
+{% endfor %}{% for i, sl in irq_slots %}    release u_apb.u_{{ sl.name }}.{{ sl.wrapper.irq_port }};
+{% endfor %}    `uvm_info("IRQ_ROUTE", "{{ irq_slots|length }} IP interrupts reach their apb_irq bits{% if m.plic %} and {{ m.plic.name }} sources (slot + 1){% endif %}", UVM_LOW)
+{% if soc_if and m.apb %}    soc_if.route_done = 1'b1;           // the irq test starts after this check
+{% endif %}  end
 {% endif %}{% for s in vip_slots %}  apb_sva #(.NAME("apb_{{ s.name }}")) u_apb_{{ s.name }}_sva (apb_{{ s.name }}_if);
   initial uvm_config_db#(virtual apb_if)::set(null, "uvm_test_top.env.apb_{{ s.name }}.*", "vif", apb_{{ s.name }}_if);
 {% endfor %}{% endif %}{% for x in rtl_masters %}
@@ -117,14 +131,40 @@ module {{ m.name }}_tb_top;
   assign m_if[M_{{ x.name|upper }}].arcache = 4'h0;
   assign m_if[M_{{ x.name|upper }}].awprot = 3'h0;
   assign m_if[M_{{ x.name|upper }}].arprot = 3'h0;
-{% endfor %}{% for x in rtl_slaves %}
-  // ---------------- RTL slave {{ x.name }} ----------------
-  {{ x.rtl.module }} {% if x.rtl.params %}#({% for k, v in x.rtl.params.items() %}.{{ k }}({{ v }}){{ ', ' if not loop.last }}{% endfor %}) {% endif %}u_{{ x.name }} (
+{% endfor %}{% for x in rtl_slaves %}{% set S = 's_if[S_' ~ x.name|upper ~ ']' %}
+{% if not x.hdr %}  // ---------------- RTL slave {{ x.name }} ----------------
+  {{ x.rtl.module }} {% if x.params_sv %}#({% for k, v in x.params_sv.items() %}.{{ k }}({{ v }}){{ ', ' if not loop.last }}{% endfor %}) {% endif %}u_{{ x.name }} (
     .{{ x.rtl.clock }}({{ m.clock.name }}), .{{ x.rtl.reset }}(aresetn){% for sig in axi_sigs %},
-    .{{ x.rtl.prefix }}{{ sig }}(s_if[S_{{ x.name|upper }}].{{ sig }}){% endfor %}
+    .{{ x.rtl.prefix }}{{ sig }}({{ S }}.{{ sig }}){% endfor %}
 
   );
-{% endfor %}{% for t in dram_chans %}
+{% else %}  // ---------------- RTL slave {{ x.name }}: {{ x.rtl.module }}, {{ 'AXI4-Lite' if x.protocol == 'axi4lite' else 'AXI4' }} {{ x.dw }}-bit{% if x.dw == 64 %} behind axil_32to64 (the NoC is 32-bit){% endif %} ----------------
+{% for p in x.outputs %}  logic [{{ p.width - 1 }}:0] {{ x.name }}_{{ p.name }};{% if p.name in x.rtl.export %}   // exported (SoC port to the CPU){% endif %}
+{% endfor %}{% if x.irq_port %}  // interrupt sources: {{ x.rtl.irq_in }}[N] = irq of APB slot N-1 (0: no peripheral / no interrupt)
+  logic [{{ x.irq_port.msb }}:{{ x.irq_port.lsb }}] {{ x.name }}_{{ x.irq_port.name }};
+{% for b, idx, nm in plic_src %}  assign {{ x.name }}_{{ x.irq_port.name }}[{{ b }}] = {% if idx is none %}1'b0;{% else %}apb_irq[{{ idx }}];   // {{ nm }}, slot {{ b - 1 }}{% endif %}
+{% endfor %}{% endif %}{% if x.dw == 64 %}{% set D = x.name ~ '_dw' %}  logic [31:0] {{ D }}_awaddr, {{ D }}_araddr;
+  logic [2:0]  {{ D }}_awprot, {{ D }}_arprot;
+  logic        {{ D }}_awvalid, {{ D }}_awready, {{ D }}_wvalid, {{ D }}_wready, {{ D }}_bvalid, {{ D }}_bready;
+  logic        {{ D }}_arvalid, {{ D }}_arready, {{ D }}_rvalid, {{ D }}_rready;
+  logic [63:0] {{ D }}_wdata, {{ D }}_rdata;
+  logic [7:0]  {{ D }}_wstrb;
+  logic [1:0]  {{ D }}_bresp, {{ D }}_rresp;
+  axil_32to64 u_{{ x.name }}_dw (.clk({{ m.clock.name }}), .rst_n(aresetn),
+{% for sig in ['awaddr','awprot','awvalid','awready','wdata','wstrb','wvalid','wready','bresp','bvalid','bready','araddr','arprot','arvalid','arready','rdata','rresp','rvalid','rready'] %}    .s_{{ sig }}({{ S }}.{{ sig }}), .m_{{ sig }}({{ D }}_{{ sig }}){{ ',' if not loop.last }}
+{% endfor %}  );
+{% endif %}  {{ x.rtl.module }} {% if x.params_sv %}#({% for k, v in x.params_sv.items() %}.{{ k }}({{ v }}){{ ', ' if not loop.last }}{% endfor %}) {% endif %}u_{{ x.name }} (
+    .{{ x.rtl.clock }}({{ m.clock.name }}), .{{ x.rtl.reset }}(aresetn){% for a in x.axi %},
+    .{{ a.pin }}({% if x.dw == 64 %}{{ x.name }}_dw_{{ a.sig }}{% else %}{{ S }}.{{ a.sig }}{% endif %}{% if a.width < (8 if a.sig in ('awid','bid','arid','rid') else 32) and a.sig in ('awid','bid','arid','rid','awaddr','araddr') %}[{{ a.width - 1 }}:0]{% endif %}){% endfor %}{% for p in x.inputs %},
+    .{{ p.name }}({% if x.irq_port and p.name == x.irq_port.name %}{{ x.name }}_{{ p.name }}{% else %}{{ x.rtl.pins.get(p.name, "'0") }}{% endif %}){% endfor %}{% for p in x.outputs %},
+    .{{ p.name }}({{ x.name }}_{{ p.name }}){% endfor %}
+
+  );
+{% if x.protocol == 'axi4lite' %}  assign {{ S }}.bid = '0;     // AXI4-Lite port: the bench's AXI4 view of it
+  assign {{ S }}.rid = '0;
+  assign {{ S }}.rlast = 1'b1;
+{% else %}{% for a in x.axi if a.sig in ('bid', 'rid') and a.width < 8 %}  assign {{ S }}.{{ a.sig }}[7:{{ a.width }}] = '0;
+{% endfor %}{% endif %}{% endif %}{% endfor %}{% for t in dram_chans %}
   // ---------------- DRAM channel {{ t.name }}: {{ t.model }} model ----------------
   soc_ddr4_chan #(.NAME("{{ t.name }}"), .IDW(8){% for k, v in t.params.items() %}, .{{ k }}({{ v }}){% endfor %}) u_{{ t.name }} (
     .aclk({{ m.clock.name }}), .aresetn(aresetn){% for sig in axi_sigs %},
@@ -141,7 +181,21 @@ module {{ m.name }}_tb_top;
     if (u_{{ t.name }}.errors != 0)
       `uvm_error("DRAM", $sformatf("{{ t.name }}: DRAM device model reports %0d protocol / timing violations", u_{{ t.name }}.errors))
 {% endfor %}{% endif %}
-  initial begin
+{% if soc_if %}
+  // ---------------- SoC ports to the CPU, interrupt overrides ({{ m.name }}_soc_if) ----------------
+  {{ m.name }}_soc_if soc_if (.clk({{ m.clock.name }}), .rst_n(aresetn));
+  initial uvm_config_db#(virtual {{ m.name }}_soc_if)::set(null, "*", "soc_vif", soc_if);
+{% if m.apb %}  assign soc_if.apb_irq = apb_irq;
+{% if not irq_slots %}  initial soc_if.route_done = 1'b1;
+{% endif %}{% endif %}{% for x in rtl_slaves if x.hdr %}{% for p in x.outputs if p.name in x.rtl.export or p.name == x.rtl.irq_out %}  assign soc_if.{{ x.name }}_{{ p.name }} = {{ x.name }}_{{ p.name }};
+{% endfor %}{% endfor %}  // a test drives a peripheral's interrupt output without the peripheral's function:
+  // soc_if.irq_force[i] = 1 overrides mapped slot i's irq with soc_if.irq_value[i]
+{% for i, sl in irq_slots %}  always @(soc_if.irq_force[{{ i }}] or soc_if.irq_value[{{ i }}])
+    if (!soc_if.irq_force[{{ i }}]) release u_apb.u_{{ sl.name }}.{{ sl.wrapper.irq_port }};
+    else if (soc_if.irq_value[{{ i }}]) force u_apb.u_{{ sl.name }}.{{ sl.wrapper.irq_port }} = 1'b1;
+    else force u_apb.u_{{ sl.name }}.{{ sl.wrapper.irq_port }} = 1'b0;
+{% endfor %}
+{% endif %}  initial begin
     if ($test$plusargs("VCD")) begin
       $dumpfile("{{ m.name }}.vcd");
       $dumpvars(0, {{ m.name }}_tb_top);

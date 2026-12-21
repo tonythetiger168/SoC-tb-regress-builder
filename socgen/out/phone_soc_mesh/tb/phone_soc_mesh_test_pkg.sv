@@ -208,6 +208,7 @@ package phone_soc_mesh_test_pkg;
         uvm_reg_field f[$];
         bit rw = 1;
         if (uvm_resource_db#(bit)::get_by_name({"REG::", regs[i].get_full_name()}, "NO_REG_TESTS", 0) != null) continue;
+        if (uvm_resource_db#(bit)::get_by_name({"REG::", regs[i].get_full_name()}, "NO_REG_ACCESS_TEST", 0) != null) continue;
         regs[i].get_fields(f);
         foreach (f[j]) if (f[j].get_access() != "RW") rw = 0;
         if (!rw) continue;

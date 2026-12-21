@@ -44,13 +44,17 @@ package {{ m.name }}_pkg;
   bit dram_ready = 1'b{{ 0 if m.targets|selectattr('kind', 'equalto', 'channel')|selectattr('model', 'ne', 'vip')|list else 1 }};
   localparam bit S_DRAM [NS] = '{ {% for t in m.targets %}1'b{{ 1 if t.kind == 'channel' and t.model != 'vip' else 0 }}{{ ', ' if not loop.last }}{% endfor %} };
 {% for mem in m.memories %}
-  // {{ mem.name }}: channel = off[{{ mem.gbits + mem.cbits - 1 }}:{{ mem.gbits }}]{% if mem.hash == 'xor' %} ^ off[{{ mem.gbits + 2*mem.cbits - 1 }}:{{ mem.gbits + mem.cbits }}]{% endif %}, off = a - {{ mem.name|upper }}_BASE
+{% if mem.cbits == 0 %}  // {{ mem.name }}: one channel
+  function automatic int {{ m.prefix }}_{{ mem.name }}_channel(logic {{ A }} a);
+    return 0;
+  endfunction
+{% else %}  // {{ mem.name }}: channel = off[{{ mem.gbits + mem.cbits - 1 }}:{{ mem.gbits }}]{% if mem.hash == 'xor' %} ^ off[{{ mem.gbits + 2*mem.cbits - 1 }}:{{ mem.gbits + mem.cbits }}]{% endif %}, off = a - {{ mem.name|upper }}_BASE
   function automatic int {{ m.prefix }}_{{ mem.name }}_channel(logic {{ A }} a);
     logic {{ A }} off = a - {{ mem.name|upper }}_BASE;
     logic [{{ mem.cbits - 1 }}:0] c = off[{{ mem.gbits + mem.cbits - 1 }}:{{ mem.gbits }}]{% if mem.hash == 'xor' %} ^ off[{{ mem.gbits + 2*mem.cbits - 1 }}:{{ mem.gbits + mem.cbits }}]{% endif %};
     return int'(c);
   endfunction
-  // channel-local address: the offset with the channel-select bits removed
+{% endif %}  // channel-local address: the offset with the channel-select bits removed
   function automatic logic {{ A }} {{ m.prefix }}_{{ mem.name }}_local(logic {{ A }} a);
     logic {{ A }} off = a - {{ mem.name|upper }}_BASE;
     return ((off >> {{ mem.gbits + mem.cbits }}) << {{ mem.gbits }}) | (off & {{ (mem.granule - 1)|sv_ha }});
@@ -76,7 +80,14 @@ package {{ m.name }}_pkg;
 {% endfor %}  localparam int APB_NMAPPED = {{ m.apb.slots|length }};
   localparam int APB_MAPPED_SLOT [APB_NMAPPED] = '{ {{ m.apb.slots|map(attribute='slot')|join(', ') }} };
   localparam string APB_SLOT_NAME [APB_NMAPPED] = '{ {{ m.apb.slots|map(attribute='name')|map('sv_str')|join(', ') }} };
-  // ID register value per mapped slot (0: no ID register)
+{% if m.plic %}  // ---------------- interrupts: {{ m.plic.name }} source N = irq of APB slot N-1 ----------------
+  localparam int NIRQ_SRC = {{ irq_slots|length }};          // mapped slots with an interrupt output
+  localparam int IRQ_MAPPED [NIRQ_SRC] = '{ {{ irq_slots|map('first')|join(', ') }} };   // mapped-slot index (soc_if.irq_force bit)
+  localparam int IRQ_SRC [NIRQ_SRC] = '{ {% for i, sl in irq_slots %}{{ sl.slot + 1 }}{{ ', ' if not loop.last }}{% endfor %} };
+  localparam string IRQ_NAME [NIRQ_SRC] = '{ {% for i, sl in irq_slots %}"{{ sl.name }}"{{ ', ' if not loop.last }}{% endfor %} };
+  localparam logic [31:0] IRQC_BASE = {{ m.plic.base|sv_h32 }};    // {{ m.plic.name }} (RISC-V PLIC 1.0.0 register layout)
+  localparam int IRQC_NCTX = {{ (m.plic.outputs|selectattr('name', 'equalto', m.plic.rtl.irq_out)|first).width if m.plic.rtl.irq_out else 0 }};   // context outputs {{ m.plic.rtl.irq_out or '(no irq_out)' }}
+{% endif %}  // ID register value per mapped slot (0: no ID register)
   localparam logic [31:0] APB_SLOT_ID [APB_NMAPPED] = '{ {{ slot_ids|map('sv_h32')|join(', ') }} };
   function automatic int apb_slot_of(logic {{ A }} a);
     return int'((a - APB_BASE) >> 12);

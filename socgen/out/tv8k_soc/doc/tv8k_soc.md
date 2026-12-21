@@ -36,7 +36,7 @@ NoC: mesh 4x4, XY routing, one way = 2*1 + (hops+1)*1 + hops*1 cycles, clock 10.
 | 17 | 0x10011000 | iommu_disp_regs | register_blocks.iommu | 0x494F0100 |
 | 18 | 0x10012000 | iommu_hdmirx_regs | register_blocks.iommu | 0x494F0100 |
 
-open-ip-portfolio commit `359f40a67051a7da5dba4d0bf57c01e67bdcf2fa`.
+open-ip-portfolio commit `150ab012d3b0481f65029ee7ca7454202e09ad55`.
 
 ## Placement
 

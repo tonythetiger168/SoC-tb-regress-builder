@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Load, validate and elaborate a socgen SoC spec (see SPEC.md)."""
 import math
+import os
 import re
 
 import yaml
@@ -68,7 +69,7 @@ def bits(spec_bits, what):
 
 ACCESS = {"RO", "RW", "W1C", "WO"}
 QOS_CLASSES = {"rt", "nrt", "be"}
-TESTS = ("smoke", "ral", "path_latency", "traffic", "scenario", "coherence", "cov")
+TESTS = ("smoke", "ral", "path_latency", "traffic", "scenario", "coherence", "cov", "irq")
 PATTERNS = ("random", "linear", "block2d")
 
 
@@ -80,19 +81,26 @@ class Obj(dict):
         self[k] = v
 
 
-def load(path):
+def load(path, rtl_root=None):
     with open(path) as f:
         raw = yaml.safe_load(f)
-    return elaborate(raw, path)
+    return elaborate(raw, path, rtl_root)
 
 
-def elaborate(raw, path="<spec>"):
+def elaborate(raw, path="<spec>", rtl_root=None):
     keys(raw, ["socgen", "soc", "clock", "bus", "noc", "traffic", "masters", "iommus",
-               "memories", "slaves", "register_blocks", "scenarios", "regress", "report", "chiplet", "chi"],
+               "memories", "slaves", "register_blocks", "scenarios", "regress", "report", "chiplet", "chi",
+               "rtl_root"],
          path, required=["socgen", "soc", "noc", "masters"])
     if raw["socgen"] != 1:
         raise SpecError(f"{path}: socgen schema version {raw['socgen']!r} not supported (1)")
     m = Obj(path=path)
+    # rtl_root: where a project's own RTL lives (rtl.files of masters, slaves and
+    # peripherals); relative to the spec file. Without it, rtl.files are repo-relative.
+    if rtl_root is None and "rtl_root" in raw:
+        base = os.path.dirname(os.path.abspath(path)) if path != "<spec>" else os.getcwd()
+        rtl_root = os.path.normpath(os.path.join(base, str(raw["rtl_root"])))
+    m.rtl_root = os.path.abspath(rtl_root) if rtl_root else None
 
     # ---- soc / clock / bus ----
     soc = raw["soc"]
@@ -226,7 +234,8 @@ def elaborate(raw, path="<spec>"):
     m.masters = []
     for i, ms in enumerate(raw["masters"]):
         w = f"masters[{i}]"
-        keys(ms, ["name", "node", "traffic", "iommu", "qos", "kind", "rtl", "protocol", "die"], w, required=["name"])
+        keys(ms, ["name", "node", "traffic", "iommu", "qos", "kind", "rtl", "protocol", "die", "periph", "prefix"], w,
+             required=["name"])
         name = ident(ms["name"], f"{w}.name")
         tr = ms.get("traffic")
         if isinstance(tr, str):
@@ -247,16 +256,21 @@ def elaborate(raw, path="<spec>"):
         if io is not None and io not in iommu_by:
             raise SpecError(f"{w}.iommu: {io!r} not in iommus")
         kind = ms.get("kind", "vip")
-        if kind not in ("vip", "rtl"):
-            raise SpecError(f"{w}.kind: vip | rtl")
+        if kind not in ("vip", "rtl", "periph"):
+            raise SpecError(f"{w}.kind: vip | rtl | periph")
         rtl = _rtl(ms.get("rtl"), f"{w}.rtl") if kind == "rtl" else None
         if kind != "rtl" and "rtl" in ms:
             raise SpecError(f"{w}: rtl only with kind rtl")
+        if (kind == "periph") != ("periph" in ms) or ("prefix" in ms and kind != "periph"):
+            raise SpecError(f"{w}: kind periph and periph (a peripheral name) go together; prefix only with periph")
+        if kind == "periph" and ms.get("protocol", "axi4") != "axi4":
+            raise SpecError(f"{w}.protocol: a peripheral's AXI manager port connects as axi4")
         mo = Obj(name=name, index=i, node=node(ms.get("node"), f"{w}.node"), traffic=prof, rtl=rtl,
                  iommu=io, qos_class=qc, priority=pri,
                  latency_target=num(q["latency_target"], f"{w}.qos.latency_target")
                  if "latency_target" in q else 0, kind=kind,
-                 protocol=_protocol(ms, w, MASTER_PROTOCOLS, model, kind != "rtl"), die=die_of(ms, w))
+                 protocol=_protocol(ms, w, MASTER_PROTOCOLS, model, kind == "vip"), die=die_of(ms, w),
+                 periph=ms.get("periph"), prefix=str(ms.get("prefix", "m_")))
         if io:
             iommu_by[io].masters.append(name)
         m.masters.append(mo)
@@ -336,10 +350,20 @@ def elaborate(raw, path="<spec>"):
         base, size = num(sl["base"], f"{w}.base"), num(sl["size"], f"{w}.size")
         if base % 4096 or size % 4096:
             raise SpecError(f"{w}: base and size must be 4 KB aligned")
+        if kind == "rtl" and sl.get("protocol", "axi4") not in ("axi4", "axi4lite"):
+            raise SpecError(f"{w}.protocol: an RTL slave connects as axi4 or axi4lite")
+        if kind == "rtl":
+            r = sl["rtl"]
+            dw = num(r.get("data_width", 32), f"{w}.rtl.data_width") if isinstance(r, dict) else 32
+            if dw not in (32, 64):
+                raise SpecError(f"{w}.rtl.data_width: 32 or 64")
+            if dw == 64 and sl.get("protocol", "axi4") != "axi4lite":
+                raise SpecError(f"{w}.rtl.data_width: 64 only with protocol: axi4lite (the NoC is 32-bit; "
+                                "socgen puts the 32-to-64 AXI4-Lite converter axil_32to64 in front)")
         to = Obj(name=name, kind=kind, base=base, size=size, node=node(sl.get("node"), f"{w}.node"),
                  access=num(sl.get("access_cycles", 4 if kind == "apb_bridge" else 2), w),
-                 index=len(m.targets), rtl=_rtl(sl["rtl"], f"{w}.rtl") if kind == "rtl" else None,
-                 protocol=_protocol(sl, w, SLAVE_PROTOCOLS, model, kind in ("memory", "vip")),
+                 index=len(m.targets), rtl=_rtl(sl["rtl"], f"{w}.rtl", slave=True) if kind == "rtl" else None,
+                 protocol=_protocol(sl, w, SLAVE_PROTOCOLS, model, kind in ("memory", "vip", "rtl")),
                  die=die_of(sl, w), periph=sl.get("periph"), prefix=str(sl.get("prefix", "s_")))
         if kind == "apb_bridge":
             if m.apb is not None:
@@ -360,11 +384,31 @@ def elaborate(raw, path="<spec>"):
         if sl.kind != "periph":
             continue
         slot = next((x for x in (m.apb.slots if m.apb else []) if x.name == sl.periph), None)
-        if slot is None or slot.kind != "ip":
-            raise SpecError(f"slave {sl.name}.periph: {sl.periph!r} is not an ip peripheral of the apb_bridge")
-        if slot.axi_slave is not None:
+        if slot is None or slot.kind not in ("ip", "rtl"):
+            raise SpecError(f"slave {sl.name}.periph: {sl.periph!r} is not an ip or rtl peripheral of the apb_bridge")
+        if slot.kind == "ip" and slot.axi_slave is not None:
             raise SpecError(f"slave {sl.name}.periph: {sl.periph} already serves slave {slot.axi_slave.name}")
-        slot.axi_slave = sl
+        if any(x.prefix == sl.prefix for x in slot.axi_slaves):
+            raise SpecError(f"slave {sl.name}.prefix: {sl.periph} port {sl.prefix}* already serves another slave")
+        slot.axi_slave = slot.axi_slave or sl
+        slot.axi_slaves.append(sl)
+    # kind periph masters: the NoC port is the AXI manager port of an APB peripheral (a DMA)
+    for x in m.masters:
+        if x.kind != "periph":
+            continue
+        slot = next((s for s in (m.apb.slots if m.apb else []) if s.name == x.periph), None)
+        if slot is None or slot.kind not in ("ip", "rtl"):
+            raise SpecError(f"master {x.name}.periph: {x.periph!r} is not an ip or rtl peripheral of the apb_bridge")
+        if any(y.prefix == x.prefix for y in slot.axi_masters):
+            raise SpecError(f"master {x.name}.prefix: {x.periph} port {x.prefix}* already drives a master")
+        slot.axi_masters.append(x)
+    # interrupt controller: an RTL slave whose rtl.irq_in input gets the APB peripherals' irq outputs
+    plics = [t for t in m.slaves if t.kind == "rtl" and t.rtl.irq_in]
+    if len(plics) > 1:
+        raise SpecError(f"slaves: one interrupt controller (rtl.irq_in), got {[t.name for t in plics]}")
+    if plics and m.apb is None:
+        raise SpecError(f"slave {plics[0].name}.rtl.irq_in: needs an apb_bridge with peripherals")
+    m.plic = plics[0] if plics else None
     if not m.targets:
         raise SpecError("no memories or slaves")
     if len(m.targets) > 63:
@@ -417,20 +461,27 @@ def elaborate(raw, path="<spec>"):
 
     # ---- regress / report ----
     rg = raw.get("regress") or {}
-    keys(rg, ["ral_master", "lists"], "regress")
+    keys(rg, ["ral_master", "lists", "test_pkgs"], "regress")
+    m.test_pkgs = []
+    for j, tp in enumerate(rg.get("test_pkgs") or []):
+        keys(tp, ["file", "package"], f"regress.test_pkgs[{j}]", required=["file", "package"])
+        m.test_pkgs.append(Obj(file=str(tp["file"]), package=ident(tp["package"], f"regress.test_pkgs[{j}].package")))
     m.ral_master = rg.get("ral_master", m.masters[0].name)
     if m.ral_master not in [x.name for x in m.masters]:
         raise SpecError(f"regress.ral_master: {m.ral_master!r} is not a master")
     lists = rg.get("lists") or {"testlist": [{"test": t, "seeds": 1} for t in TESTS
-                                             if t != "coherence" or m.chi.rn]}
+                                             if (t != "coherence" or m.chi.rn) and (t != "irq" or m.plic)]}
     m.lists = {}
     for ln, entries in lists.items():
         ident(ln, "regress.lists")
         out = []
         for j, e in enumerate(entries):
             keys(e, ["test", "seeds", "plusargs"], f"regress.lists.{ln}[{j}]", required=["test"])
-            if e["test"] not in TESTS:
-                raise SpecError(f"regress.lists.{ln}[{j}].test: {e['test']!r} ({', '.join(TESTS)})")
+            if e["test"] not in TESTS and not (m.test_pkgs and IDENT.match(str(e["test"]))):
+                raise SpecError(f"regress.lists.{ln}[{j}].test: {e['test']!r} ({', '.join(TESTS)}, "
+                                "or a test of regress.test_pkgs)")
+            if e["test"] == "irq" and not m.plic:
+                raise SpecError(f"regress.lists.{ln}[{j}]: test irq needs an interrupt controller (rtl.irq_in)")
             if e["test"] == "coherence" and not m.chi.rn:
                 raise SpecError(f"regress.lists.{ln}[{j}]: test coherence needs a chi section")
             pa = str(e.get("plusargs", ""))
@@ -596,18 +647,38 @@ def _dram_params(model, timing, mp, what):
     return out
 
 
-def _rtl(r, what):
-    keys(r, ["module", "prefix", "clock", "reset", "params", "files", "filelist", "apb", "fallback"],
-         what, required=["module"])
+def _rtl(r, what, periph=False, slave=False):
+    """an `rtl:` block. Masters: module, prefix, clock, reset, params, files, filelist, apb,
+    fallback. Slaves also: data_width, pins, irq_in, export. Peripherals: module, files,
+    params, clock, reset (default: PCLK / clk and PRESETN / rst_n, whichever the module has), irq."""
+    allowed = ["module", "params", "files", "clock", "reset"]
+    if periph:
+        allowed += ["irq"]
+    else:
+        allowed += ["prefix", "filelist", "apb", "fallback"]
+    if slave:
+        allowed += ["data_width", "pins", "irq_in", "irq_out", "export"]
+    keys(r, allowed, what, required=["module"])
     fb = r.get("fallback", "none")
     if fb not in ("vip", "none"):
         raise SpecError(f"{what}.fallback: vip | none")
+    params = dict(r.get("params") or {})
+    for k, v in params.items():
+        if isinstance(v, dict):
+            keys(v, ["file"], f"{what}.params.{k}", required=["file"])
+    exp = r.get("export") or []
+    if not isinstance(exp, list):
+        raise SpecError(f"{what}.export: a list of output port names")
+    dflt = None if periph else "clk"
     return Obj(module=ident(r["module"], f"{what}.module"), prefix=str(r.get("prefix", "")),
-               clock=ident(r.get("clock", "clk"), f"{what}.clock"),
-               reset=ident(r.get("reset", "rst_n"), f"{what}.reset"),
-               params=dict(r.get("params") or {}), files=[str(f) for f in r.get("files") or []],
+               clock=ident(r.get("clock", dflt), f"{what}.clock") if r.get("clock", dflt) else None,
+               reset=ident(r.get("reset", "rst_n" if dflt else None), f"{what}.reset")
+               if r.get("reset", "rst_n" if dflt else None) else None,
+               params=params, files=[str(f) for f in r.get("files") or []],
                filelist=str(r["filelist"]) if "filelist" in r else None,
-               apb=r.get("apb"), fallback=fb)
+               apb=r.get("apb"), fallback=fb, data_width=num(r.get("data_width", 32), f"{what}.data_width"),
+               pins=dict(r.get("pins") or {}), irq_in=r.get("irq_in"), irq_out=r.get("irq_out"), irq=r.get("irq", "irq"),
+               export=[ident(x, f"{what}.export") for x in exp])
 
 
 def _profile(p, what):
@@ -664,7 +735,7 @@ def _regblock(b, what):
     regs, offs = [], set()
     for i, r in enumerate(b["regs"]):
         w = f"{what}.regs[{i}]"
-        keys(r, ["name", "offset", "access", "reset", "volatile", "desc", "fields"], w,
+        keys(r, ["name", "offset", "access", "reset", "volatile", "desc", "fields", "no_rw_test"], w,
              required=["name", "offset", "access"])
         acc = r["access"]
         if acc not in ACCESS:
@@ -696,7 +767,7 @@ def _regblock(b, what):
         reset = sum(f.reset << f.lsb for f in fields)
         regs.append(Obj(name=ident(r["name"], w), offset=off, access=acc, reset=reset,
                         volatile=bool(r.get("volatile", False)), desc=str(r.get("desc", "")),
-                        fields=fields, core=False))
+                        fields=fields, core=False, no_rw_test=bool(r.get("no_rw_test", False))))
     return Obj(desc=b.get("desc", ""), regs=sorted(regs, key=lambda r: r.offset),
                rtl_only=bool(b.get("rtl_only", False)))
 
@@ -753,13 +824,15 @@ def _apb_slots(periphs, br, m, what):
     for i, p in enumerate(entries):
         w = f"{what}[{i}]"
         io = p.pop("_iommu", None) if isinstance(p, dict) else None
-        keys(p, ["name", "slot", "ip", "regs", "vip", "rtl_master", "ral", "params", "pins", "pins_vip", "base"], w,
-             required=["name"])
-        src = [k for k in ("ip", "regs", "vip", "rtl_master") if k in p]
+        keys(p, ["name", "slot", "ip", "regs", "vip", "rtl_master", "rtl", "ral", "params", "pins", "pins_vip", "base"],
+             w, required=["name"])
+        src = [k for k in ("ip", "regs", "vip", "rtl_master", "rtl") if k in p]
         if len(src) != 1:
-            raise SpecError(f"{w}: exactly one of ip / regs / vip / rtl_master")
-        if "ral" in p and src[0] != "rtl_master":
-            raise SpecError(f"{w}: ral only with rtl_master")
+            raise SpecError(f"{w}: exactly one of ip / regs / vip / rtl_master / rtl")
+        if "ral" in p and src[0] not in ("rtl_master", "rtl"):
+            raise SpecError(f"{w}: ral only with rtl_master or rtl")
+        if "params" in p and src[0] == "rtl":
+            raise SpecError(f"{w}: an rtl peripheral takes its parameters in rtl.params")
         if "base" in p:
             b = num(p["base"], f"{w}.base")
             if (b - br.base) % br.slot_size or not br.base <= b < br.base + br.size:
@@ -783,6 +856,8 @@ def _apb_slots(periphs, br, m, what):
             raise SpecError(f"{w}.regs: {p['regs']!r} not in register_blocks")
         if kind == "regs" and m.register_blocks[p["regs"]].rtl_only:
             raise SpecError(f"{w}.regs: {p['regs']!r} is rtl_only (use rtl_master + ral)")
+        if kind == "rtl" and "ral" in p and p["ral"] not in m.register_blocks:
+            raise SpecError(f"{w}.ral: {p['ral']!r} not in register_blocks")
         if kind == "rtl_master":
             rm = next((x for x in m.masters if x.name == p["rtl_master"]), None)
             if rm is None or rm.kind != "rtl":
@@ -792,8 +867,8 @@ def _apb_slots(periphs, br, m, what):
             rm.rtl.apb = p["name"]
         pv = None
         if "pins_vip" in p:
-            if kind != "ip":
-                raise SpecError(f"{w}.pins_vip: only on an ip peripheral")
+            if kind not in ("ip", "rtl"):
+                raise SpecError(f"{w}.pins_vip: only on an ip or rtl peripheral")
             v = p["pins_vip"]
             keys(v, ["model", "vip", "files", "params", "map", "inout", "clock", "reset"],
                  f"{w}.pins_vip", required=["model"])
@@ -805,7 +880,8 @@ def _apb_slots(periphs, br, m, what):
                      clock=v.get("clock", "clk"), reset=v.get("reset", "rst_n"))
         slots.append(Obj(name=ident(p["name"], f"{w}.name"), slot=slot, kind=kind, pins_vip=pv,
                          ip=p.get("ip"), regs=p.get("regs") or p.get("ral"), iommu=io,
-                         rtl_master=p.get("rtl_master"), axi_slave=None,
+                         rtl_master=p.get("rtl_master"), axi_slave=None, axi_slaves=[], axi_masters=[],
+                         rtl=_rtl(p["rtl"], f"{w}.rtl", periph=True) if kind == "rtl" else None,
                          params=dict(p.get("params") or {}), pins=dict(p.get("pins") or {}),
                          base=br.base + slot * br.slot_size))
     return sorted(slots, key=lambda s: s.slot)
@@ -837,7 +913,7 @@ def _check_wide(m):
     if m.iommus:
         raise SpecError(f"{w}: the IOMMU model is 32-bit")
     for x in m.masters:
-        if x.kind == "rtl":
+        if x.kind != "vip":
             raise SpecError(f"{w}: RTL master {x.name} (RTL masters are 32-bit)")
         if x.protocol in ("ahb", "axi4lite"):
             # the tests reach every target from every master; a 32-bit master port

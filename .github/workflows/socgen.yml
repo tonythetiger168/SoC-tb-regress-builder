@@ -1,9 +1,9 @@
 name: socgen
 on:
   push:
-    paths: ["socgen/**", "vip/**", "tb/vip_selftest/**", "sim/**", "rtl/soc/axi2apb_bridge.sv", "rtl/noc/**", "regress/**", "Makefile", ".github/workflows/socgen.yml"]
+    paths: ["socgen/**", "vip/**", "tb/vip_selftest/**", "sim/**", "rtl/soc/axi2apb_bridge.sv", "rtl/soc/axil_32to64.sv", "rtl/noc/**", "regress/**", "Makefile", ".github/workflows/socgen.yml"]
   pull_request:
-    paths: ["socgen/**", "vip/**", "tb/vip_selftest/**", "sim/**", "rtl/soc/axi2apb_bridge.sv", "rtl/noc/**", "regress/**", "Makefile", ".github/workflows/socgen.yml"]
+    paths: ["socgen/**", "vip/**", "tb/vip_selftest/**", "sim/**", "rtl/soc/axi2apb_bridge.sv", "rtl/soc/axil_32to64.sv", "rtl/noc/**", "regress/**", "Makefile", ".github/workflows/socgen.yml"]
   workflow_dispatch:
 jobs:
   socgen:

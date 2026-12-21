@@ -32,7 +32,7 @@ NoC: generated RTL `chi_chiplet_soc_noc` (2x2 mesh of orca_noc_router (open rout
 | 0 | 0x10000000 | gpio | open-ip GPIO | 0x47500200 |
 | 1 | 0x10001000 | ext | APB VIP | - |
 
-open-ip-portfolio commit `35cc545ed27330e451ea432d76f94e2dc4db8c47`.
+open-ip-portfolio commit `150ab012d3b0481f65029ee7ca7454202e09ad55`.
 
 ## Placement
 

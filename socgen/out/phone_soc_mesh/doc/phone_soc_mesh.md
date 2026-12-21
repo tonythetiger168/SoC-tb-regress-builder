@@ -84,7 +84,7 @@ NoC: generated RTL `phone_soc_mesh_noc` (4x4 mesh of orca_noc_router (open route
 | 11 | 0x1000B000 | iommu_venc_regs | register_blocks.iommu | 0x494F0100 |
 | 12 | 0x1000C000 | iommu_disp_regs | register_blocks.iommu | 0x494F0100 |
 
-open-ip-portfolio commit `359f40a67051a7da5dba4d0bf57c01e67bdcf2fa`.
+open-ip-portfolio commit `150ab012d3b0481f65029ee7ca7454202e09ad55`.
 
 ## Placement
 

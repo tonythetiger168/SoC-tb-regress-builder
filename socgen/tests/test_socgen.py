@@ -250,7 +250,7 @@ endmodule
         r = raw("mini_soc.yaml")
         r["slaves"].insert(0, {"name": "xip", "kind": "periph", "periph": "nope", "base": 0x3000_0000,
                                "size": 0x10_0000, "node": [0, 0]})
-        self.assertRaisesRegex(SpecError, "'nope' is not an ip peripheral", spec.elaborate, r)
+        self.assertRaisesRegex(SpecError, "'nope' is not an ip or rtl peripheral", spec.elaborate, r)
         r["slaves"][0].pop("periph")
         self.assertRaisesRegex(SpecError, "kind periph and periph", spec.elaborate, r)
 
@@ -270,7 +270,8 @@ endmodule
             pkg = open(os.path.join(out, "rtl", "mini_soc_pkg.sv")).read()
         self.assertIn("input logic [3:0] qx_axi_arid,", sub)
         self.assertIn(".s_arvalid(qx_axi_arvalid)", sub)
-        self.assertIn("assign qx_axi_rdata = qx_s_rdata;", sub)
+        self.assertIn(".s_rdata(qx_axi_rdata),", sub)          # IP outputs drive the subsystem port directly
+        self.assertNotIn("logic [31:0] qx_s_rdata;", sub)
         self.assertIn(".qx_axi_arid(s_if[S_XIP].arid[3:0]),", top)
         self.assertIn(".qx_axi_rdata(s_if[S_XIP].rdata),", top)
         self.assertIn("assign s_if[S_XIP].rid[7:4] = '0;", top)
@@ -605,3 +606,169 @@ class Wide(unittest.TestCase):
         import nocgen
         self.assertIn("localparam int ADDR_W = 32;", nocgen.cfg_pkg(m))
         self.assertNotIn(".AW(", nocgen.noc_module(m))
+
+
+# project RTL for the ProjectRtl tests: a peripheral with an interrupt, pins and an
+# AXI4 manager port, and a PLIC-like 64-bit AXI4-Lite subordinate
+FOO_SV = """// a project peripheral
+module foo_apb #(
+  parameter int N = 2,
+  parameter int AW = 32, ID_W = 4
+) (
+  input  logic          clk, rst_n,
+  input  logic          PSEL, PENABLE, PWRITE,
+  input  logic [11:0]   PADDR,
+  input  logic [31:0]   PWDATA,
+  input  logic [3:0]    PSTRB,
+  output logic [31:0]   PRDATA,
+  output logic          PREADY, PSLVERR,
+  output logic          irq,
+  input  logic [N-1:0]  pin_in,          // a pin
+  output logic          pin_out,
+  output logic [ID_W-1:0] m_awid, m_arid,
+  output logic [AW-1:0] m_awaddr, m_araddr,
+  output logic [7:0]    m_awlen, m_arlen,
+  output logic [2:0]    m_awsize, m_arsize,
+  output logic [1:0]    m_awburst, m_arburst,
+  output logic          m_awvalid, m_arvalid, m_wvalid, m_wlast, m_bready, m_rready,
+  input  logic          m_awready, m_arready, m_wready, m_bvalid, m_rvalid, m_rlast,
+  output logic [31:0]   m_wdata,
+  output logic [3:0]    m_wstrb,
+  input  logic [ID_W-1:0] m_bid, m_rid,
+  input  logic [1:0]    m_bresp, m_rresp,
+  input  logic [31:0]   m_rdata
+);
+  localparam int L = $clog2(N) + 1;
+endmodule
+"""
+PIC_SV = """module pic_axil #(parameter int NSRC = 7, parameter int NCTX = 2) (
+  input  logic clk, rst_n,
+  input  logic [11:0] s_awaddr, s_araddr,
+  input  logic s_awvalid, s_wvalid, s_bready, s_arvalid, s_rready,
+  output logic s_awready, s_wready, s_bvalid, s_arready, s_rvalid,
+  input  logic [63:0] s_wdata,
+  input  logic [7:0]  s_wstrb,
+  output logic [63:0] s_rdata,
+  output logic [1:0]  s_bresp, s_rresp,
+  input  logic [NSRC:1] src,
+  output logic [NCTX-1:0] eip,
+  input  logic tick
+);
+endmodule
+"""
+
+
+class ProjectRtl(unittest.TestCase):
+    """rtl: peripherals, kind periph masters, a 64-bit AXI4-Lite interrupt controller"""
+
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        with open(os.path.join(self.d.name, "foo.sv"), "w") as f:
+            f.write(FOO_SV)
+        with open(os.path.join(self.d.name, "pic.sv"), "w") as f:
+            f.write(PIC_SV)
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def raw(self):
+        r = raw("mini_soc.yaml")
+        r["rtl_root"] = "."
+        r["noc"]["model"] = "mesh"
+        r["scenarios"] = {}
+        r["masters"].append({"name": "foo_dma", "node": [1, 1], "traffic": "dma", "kind": "periph", "periph": "foo"})
+        r["slaves"].insert(1, {"name": "pic", "kind": "rtl", "protocol": "axi4lite", "base": 0x0C00_0000,
+                               "size": 0x1_0000, "node": [0, 0], "access_cycles": 2,
+                               "rtl": {"module": "pic_axil", "prefix": "s_", "files": ["pic.sv"], "data_width": 64,
+                                       "irq_in": "src", "irq_out": "eip", "pins": {"tick": "1'b1"}}})
+        r["slaves"][2]["peripherals"] = [
+            {"name": "foo", "slot": 0, "rtl": {"module": "foo_apb", "files": ["foo.sv"], "params": {"N": 3}},
+             "pins": {"pin_in": "3'b101"}},
+            {"name": "ext", "slot": 1, "vip": "apb"},
+            {"name": "foo2", "slot": 5, "rtl": {"module": "foo_apb", "files": ["foo.sv"]},
+             "pins": {"pin_in": "{foo_pin_out, 1'b0}"}}]
+        r["regress"]["lists"]["testlist"] = [{"test": "smoke", "seeds": 1}, {"test": "irq", "seeds": 1}]
+        return r
+
+    def gen(self, r):
+        import socgen
+        sp = os.path.join(self.d.name, "spec.yaml")
+        m = spec.elaborate(r, sp)
+        out = os.path.join(self.d.name, "out")
+        socgen.generate(m, out, IP_ROOT, sp, False, self.d.name)
+        rd = {}
+        for k, rel in (("sub", "rtl/mini_soc_apb_subsys.sv"), ("top", "tb/mini_soc_tb_top.sv"),
+                       ("pkg", "rtl/mini_soc_pkg.sv"), ("files", "sim/files.f"), ("soc_if", "tb/mini_soc_soc_if.sv"),
+                       ("test", "tb/mini_soc_test_pkg.sv"), ("doc", "doc/mini_soc.md")):
+            with open(os.path.join(out, rel)) as f:
+                rd[k] = f.read()
+        return m, rd
+
+    def test_rtlmod(self):
+        import rtlmod
+        h = rtlmod.parse([os.path.join(self.d.name, "foo.sv")], "foo_apb", {"N": "5"}, "foo")
+        self.assertEqual(h.params, {"N": "2", "AW": "32", "ID_W": "4"})
+        p = {x.name: x for x in h.ports}
+        self.assertEqual((p["pin_in"].dir, p["pin_in"].width), ("input", 5))
+        self.assertEqual((p["m_arid"].dir, p["m_arid"].width), ("output", 4))
+        self.assertEqual(p["rst_n"].dir, "input")             # second name of a multi-port declaration
+        self.assertNotIn("L", p)                              # localparam in the body
+        q = {x.name: x for x in rtlmod.parse([os.path.join(self.d.name, "pic.sv")], "pic_axil", {}, "pic").ports}
+        self.assertEqual((q["src"].msb, q["src"].lsb, q["src"].width), (7, 1, 7))
+        self.assertRaisesRegex(SpecError, "module 'bar' not found", rtlmod.parse,
+                               [os.path.join(self.d.name, "foo.sv")], "bar", {}, "x")
+
+    def test_generate(self):
+        m, o = self.gen(self.raw())
+        self.assertEqual(m.plic.name, "pic")
+        # the peripherals: module, parameters, pins, a pin from another slot's output, interrupt
+        self.assertIn("foo_apb #(.N(3)) u_foo (", o["sub"])
+        self.assertIn(".pin_in(3'b101)", o["sub"])
+        self.assertIn(".pin_in({foo_pin_out, 1'b0})", o["sub"])
+        self.assertIn(".irq(irq[0])", o["sub"])
+        # kind periph master: the m_* port drives the NoC master port; the unused one of foo2 stays inside
+        self.assertIn("output logic [3:0] foo_axi_awid,", o["sub"])
+        self.assertIn(".m_awvalid(foo_axi_awvalid)", o["sub"])
+        self.assertIn(".m_arready(foo_axi_arready)", o["sub"])
+        self.assertIn(".foo_axi_awvalid(m_if[M_FOO_DMA].awvalid),", o["top"])
+        self.assertIn("assign m_if[M_FOO_DMA].awid[7:4] = '0;", o["top"])
+        self.assertIn("assign m_if[M_FOO_DMA].awcache = 4'h0;", o["top"])
+        self.assertIn(".m_awready('0)", o["sub"])           # foo2's manager port: tied off
+        # interrupt controller: source = slot + 1, the 32-to-64 converter, the context outputs exported
+        self.assertIn("assign pic_src[1] = apb_irq[0];   // foo, slot 0", o["top"])
+        self.assertIn("assign pic_src[6] = apb_irq[3];   // foo2, slot 5", o["top"])
+        self.assertIn("assign pic_src[2] = 1'b0;", o["top"])
+        self.assertIn("axil_32to64 u_pic_dw", o["top"])
+        self.assertIn(".tick(1'b1)", o["top"])
+        self.assertIn("assign soc_if.pic_eip = pic_eip;", o["top"])
+        self.assertIn("logic [1:0] pic_eip;", o["soc_if"])
+        self.assertIn("rtl/soc/axil_32to64.sv", o["files"])
+        self.assertIn("/rtl/ext/foo.sv", o["files"])
+        self.assertIn("localparam int IRQ_SRC [NIRQ_SRC] = '{ 1, 6 };", o["pkg"])
+        self.assertIn("localparam int IRQC_NCTX = 2;", o["pkg"])
+        self.assertIn("class mini_soc_irq_test", o["test"])
+        self.assertIn("| 5 | 0x10005000 | foo2 | `foo_apb` | - | pic source 6 |", o["doc"])
+
+    def test_test_pkgs(self):
+        r = self.raw()
+        with open(os.path.join(self.d.name, "my_tests.sv"), "w") as f:
+            f.write("package my_tests; endpackage\n")
+        r["regress"]["test_pkgs"] = [{"file": "my_tests.sv", "package": "my_tests"}]
+        r["regress"]["lists"]["testlist"].append({"test": "my_thing", "seeds": 1})
+        _, o = self.gen(r)
+        self.assertIn("import my_tests::*;", o["top"])
+        self.assertLess(o["files"].index("tb/my_tests.sv"), o["files"].index("tb/mini_soc_tb_top.sv"))
+
+    def test_errors(self):
+        def bad(f, msg):
+            r = self.raw()
+            f(r)
+            self.assertRaisesRegex(SpecError, msg, self.gen, r)
+        pic = lambda r: r["slaves"][1]["rtl"]                       # noqa: E731
+        bad(lambda r: pic(r).update(data_width=64) or r["slaves"][1].update(protocol="axi4"),
+            "data_width: 64 only with protocol: axi4lite")
+        bad(lambda r: r["slaves"][2]["peripherals"][2].update(slot=7), "src.*slot")
+        bad(lambda r: r["slaves"][2]["peripherals"][0].update(pins={"nope": "1'b0"}), "no input pin 'nope'")
+        bad(lambda r: pic(r).update(export=["nope"]), "nope")
+        bad(lambda r: r["masters"][-1].update(periph="ext"), "ext")
+        bad(lambda r: r.update(bus={"id_width": 2}), "the NoC carries bus.id_width = 2")
