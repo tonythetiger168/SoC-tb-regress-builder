@@ -11,7 +11,9 @@
 #   make vip_build / make vip_run TEST=vip_axi4_loopback_test
 #   make build TB=axil / make run TB=axil TEST=axil_loopback_test   (AXI4-Lite VIP)
 #   make build TB=<soc> for a socgen-generated bench (socgen/out/<soc>/socgen.mk)
-# SIM=verilator (default) | vcs | xrun | questa
+# SIM=verilator (default) | msim | vcs | xrun | questa
+#   SIM=msim: minisim (scripts/install_msim.sh), 4-state, run with -xprop by default
+#   (MSIM_OPTS=... replaces it); msim compiles at each run, so build only elaborates
 SIM      ?= verilator
 TEST     ?= soc_smoke_test
 SEED     ?= 1
@@ -71,6 +73,15 @@ build: uvm
 	  +incdir+$(UVM_HOME) $(UVM_HOME)/uvm_pkg.sv $(if $(MICRON_USE),-f $(MICRON_USE)) -f $(FLIST) > $(BUILD)/build.log 2>&1 \
 	  || (grep -E '^%Error' $(BUILD)/build.log | head -20; exit 1)
 RUN_CMD = $(EXE) +UVM_TESTNAME=$(TEST) +verilator+seed+$(SEED) $(PLUSARGS)
+else ifeq ($(SIM),msim)
+MSIM      ?= msim
+MSIM_OPTS ?= -xprop
+MSIM_CMD   = $(MSIM) -timescale 1ns/1ps -top $(TOP) -uvm-error-status $(MSIM_OPTS) \
+  -uvm -uvm_home $(patsubst %/src,%,$(UVM_HOME)) $(if $(MICRON_USE),-f $(MICRON_USE)) -f $(FLIST)
+build: uvm
+	mkdir -p $(BUILD)
+	$(MSIM_CMD) -elab > $(BUILD)/build.log 2>&1 || (grep -iE 'error|unsupported' $(BUILD)/build.log | head -20; exit 1)
+RUN_CMD = $(MSIM_CMD) +UVM_TESTNAME=$(TEST) -seed $(SEED) $(PLUSARGS)
 else ifeq ($(SIM),vcs)
 build: uvm
 	mkdir -p $(BUILD) && cd $(BUILD) && vcs -full64 -sverilog -timescale=1ns/1ps -ntb_opts uvm-1.2 \

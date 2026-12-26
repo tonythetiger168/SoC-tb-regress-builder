@@ -76,7 +76,7 @@ def emit(ip, regs):
             rst = 0 if core else int(f["reset"], 16)
             # hardware-updated: core outputs, W1C status, non-ID read-only words
             vol = int(core or f["acc"] == "W1C" or (f["acc"] == "RO" and r["name"] != "ID"))
-            out.append(f"      r.add_field(\"{ident(f['name'], used)}\", {f['lsb']}, {f['width']}, "
+            out.append(f"      r.add_fld(\"{ident(f['name'], used)}\", {f['lsb']}, {f['width']}, "
                        f"\"{f['acc']}\", 'h{rst:X}, {vol}, {int(not core)});")
     out.append("      finish();")
     out += ["    endfunction", "  endclass", ""]

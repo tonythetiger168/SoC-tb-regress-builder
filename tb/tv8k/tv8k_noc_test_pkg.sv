@@ -57,7 +57,7 @@ package tv8k_noc_test_pkg;
       mst_imp = new("mst_imp", this);
     endfunction
 
-    function void check(bit ok, string what);
+    function void sb_check(bit ok, string what);
       n_checks++;
       if (!ok) begin n_errors++; `uvm_error("NOC_SB", what) end
     endfunction
@@ -73,10 +73,10 @@ package tv8k_noc_test_pkg;
       n_bursts++;
       if (decode(t.addr) == EP_NONE) begin
         n_decerr++;
-        foreach (t.resp[i]) check(t.resp[i] == AXI4_DECERR, {tag, ": expected DECERR"});
+        foreach (t.resp[i]) sb_check(t.resp[i] == AXI4_DECERR, {tag, ": expected DECERR"});
         return;
       end
-      foreach (t.resp[i]) check(t.resp[i] == AXI4_OKAY, $sformatf("%s: resp[%0d]=%s", tag, i, t.resp[i].name()));
+      foreach (t.resp[i]) sb_check(t.resp[i] == AXI4_OKAY, $sformatf("%s: resp[%0d]=%s", tag, i, t.resp[i].name()));
       for (int unsigned i = 0; i < t.beats(); i++) begin
         bit [31:0] ba = t.beat_addr(i) & ~32'h3;
         bit [3:0]  ln = t.lanes(i);
@@ -85,7 +85,7 @@ package tv8k_noc_test_pkg;
           if (t.write) begin
             if (t.strb[i][b]) shadow[ba + b] = t.data[i][8*b +: 8];
           end else
-            check(t.data[i][8*b +: 8] == exp_byte(ba + b),
+            sb_check(t.data[i][8*b +: 8] == exp_byte(ba + b),
                   $sformatf("%s: beat %0d byte %08h read %02h expected %02h", tag, i, ba + b,
                             t.data[i][8*b +: 8], exp_byte(ba + b)));
         end
